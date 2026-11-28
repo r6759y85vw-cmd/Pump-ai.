@@ -1,4 +1,4 @@
-"""PUMP AI Telegram bot — new-token monitoring and paper mode only."""
+"""PUMP AI Telegram bot — monitoring and virtual paper trading only."""
 from __future__ import annotations
 
 import asyncio
@@ -14,14 +14,16 @@ from telegram import Update
 from telegram.error import TelegramError
 from telegram.ext import Application, CommandHandler, ContextTypes
 
-load_dotenv()
-
-logging.basicConfig(
-    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
-    level=logging.INFO,
+from analytics import (
+    fetch_market_data, get_portfolio, init_db, manual_paper_sell,
+    open_paper_position, score_market_data, set_paper_enabled,
+    update_position_price,
 )
-logger = logging.getLogger("pump-ai")
 
+load_dotenv()
+logging.basicConfig(format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+                    level=logging.INFO)
+logger = logging.getLogger("pump-ai")
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 SIMULATION_MODE = os.getenv("SIMULATION_MODE", "true").lower() == "true"
 PUMPPORTAL_WS = "wss://pumpportal.fun/api/data"
@@ -31,169 +33,261 @@ try:
 except InvalidOperation:
     raise ValueError("START_BALANCE_USD must be a valid number")
 
-# Starter balances and monitor subscriptions are in memory and reset on restart.
-balances: dict[int, Decimal] = {}
-
-
-def user_balance(user_id: int) -> Decimal:
-    return balances.setdefault(user_id, START_BALANCE)
-
+def _chat_id(update: Update):
+    return update.effective_chat.id if update.effective_chat else None
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.message:
         await update.message.reply_text(
-            "PUMP AI подключён. Работает только симуляция.\n"
-            "Команды: /balance, /status, /monitor_on, /monitor_off, /help"
-        )
-
+            "PUMP AI подключён. Только наблюдение и виртуальная симуляция.\n"
+            "Команды: /balance, /status, /monitor_on, /monitor_off, "
+            "/paper_on, /paper_off, /portfolio, /paper_sell MINT, /help")
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.message:
         await update.message.reply_text(
-            "/start — запуск\n"
-            "/balance — виртуальный баланс\n"
-            "/status — режим и мониторинг\n"
-            "/monitor_on — включить уведомления о новых токенах\n"
+            "/start — запуск\n/balance — свободный виртуальный баланс\n"
+            "/status — режим и мониторинг\n/monitor_on — включить новые токены\n"
             "/monitor_off — выключить уведомления\n"
-            "/help — список команд"
-        )
-
+            "/paper_on — включить автоматические виртуальные сделки\n"
+            "/paper_off — выключить новые виртуальные входы\n"
+            "/portfolio — виртуальный портфель и открытые позиции\n"
+            "/paper_sell MINT — закрыть виртуальную позицию по адресу токена\n"
+            "/help — список команд")
 
 async def balance(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if update.effective_user and update.message:
-        amount = user_balance(update.effective_user.id)
-        await update.message.reply_text(f"Симуляционный баланс: ${amount:.2f}")
-
+    if _chat_id(update) is not None and update.message:
+        p = get_portfolio(_chat_id(update), float(START_BALANCE))
+        await update.message.reply_text(f"Свободный виртуальный баланс: ${p['balance']:.2f}")
 
 async def status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.message:
+        chat_id = _chat_id(update)
+        p = get_portfolio(chat_id, float(START_BALANCE)) if chat_id is not None else None
         subscribers = context.application.bot_data.get("monitor_subscribers", set())
-        enabled = bool(update.effective_chat and update.effective_chat.id in subscribers)
-        mode = "SIMULATION" if SIMULATION_MODE else "UNSUPPORTED LIVE MODE"
+        enabled = bool(chat_id in subscribers) if chat_id is not None else False
         await update.message.reply_text(
-            f"PUMP AI status: запущен\n"
-            f"Режим: {mode}\n"
+            "PUMP AI: работает\nРежим: SIMULATION ONLY\n"
             f"Стартовый виртуальный депозит: ${START_BALANCE:.2f}\n"
             f"Мониторинг новых токенов: {'включён' if enabled else 'выключен'}\n"
-            "Реальные сделки: отключены"
-        )
-
+            f"Автосимуляция: {'включена' if p and p['paper_enabled'] else 'выключена'}\n"
+            "Реальные сделки, кошельки и транзакции: отсутствуют")
 
 async def monitor_on(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if update.effective_chat and update.message:
-        subscribers = context.application.bot_data.setdefault("monitor_subscribers", set())
-        subscribers.add(update.effective_chat.id)
-        await update.message.reply_text(
-            "Мониторинг включён. Буду присылать уведомления о новых токенах Pump.fun.\n"
-            "Отключить: /monitor_off"
-        )
-
+    chat_id = _chat_id(update)
+    if chat_id is not None and update.message:
+        context.application.bot_data.setdefault("monitor_subscribers", set()).add(chat_id)
+        await update.message.reply_text("Мониторинг новых токенов включён. Только уведомления.")
 
 async def monitor_off(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if update.effective_chat and update.message:
-        subscribers = context.application.bot_data.setdefault("monitor_subscribers", set())
-        subscribers.discard(update.effective_chat.id)
+    chat_id = _chat_id(update)
+    if chat_id is not None and update.message:
+        context.application.bot_data.setdefault("monitor_subscribers", set()).discard(chat_id)
         await update.message.reply_text("Уведомления о новых токенах выключены.")
 
+async def paper_on(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    chat_id = _chat_id(update)
+    if chat_id is not None and update.message:
+        set_paper_enabled(chat_id, float(START_BALANCE), True)
+        await update.message.reply_text(
+            "Автоматическая СИМУЛЯЦИЯ включена. Виртуальные входы: до $2 на токен, "
+            "не более 5 открытых позиций. Реальные средства не используются.")
 
-def format_token_event(event: dict) -> str:
-    name = str(event.get("name") or "Без названия")[:80]
-    symbol = str(event.get("symbol") or "—")[:20]
-    mint = str(event.get("mint") or "")
-    market_cap = event.get("marketCapSol")
-    initial_sol = event.get("solAmount")
+async def paper_off(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    chat_id = _chat_id(update)
+    if chat_id is not None and update.message:
+        set_paper_enabled(chat_id, float(START_BALANCE), False)
+        await update.message.reply_text(
+            "Новые виртуальные входы остановлены. Открытые позиции продолжают отслеживаться.")
+
+async def portfolio(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    chat_id = _chat_id(update)
+    if chat_id is None or not update.message:
+        return
+    p = get_portfolio(chat_id, float(START_BALANCE))
     lines = [
-        "🆕 Новый токен Pump.fun",
-        f"Название: {name}",
-        f"Тикер: {symbol}",
+        "📊 ВИРТУАЛЬНЫЙ ПОРТФЕЛЬ",
+        f"Свободно: ${p['balance']:.2f}",
+        f"Вложено виртуально: ${p['invested']:.2f}",
+        f"Текущая стоимость позиций: ${p['value']:.2f}",
+        f"Нереализованный P/L (с учётом условной комиссии 1%): ${p['unrealized']:+.2f}",
+        f"Реализованный P/L: ${p['realized']:+.2f}",
+        f"Открытых позиций: {p['open_count']}",
+        f"Автосимуляция: {'включена' if p['paper_enabled'] else 'выключена'}",
     ]
-    if market_cap is not None:
-        lines.append(f"Капитализация: {market_cap} SOL")
-    if initial_sol is not None:
-        lines.append(f"Начальная покупка: {initial_sol} SOL")
-    if mint:
-        lines.extend([f"Адрес: {mint}", f"Открыть: https://pump.fun/coin/{mint}"])
-    lines.append("Режим PUMP AI: только наблюдение, без покупки.")
+    for pos in p["positions"][:10]:
+        price = float(pos["current_price"])
+        entry = float(pos["entry_price"])
+        pct = (price / entry - 1) * 100 if entry else 0
+        lines.append(f"• {escape(pos['symbol'])}: {pct:+.1f}% | {pos['mint']}")
+    await update.message.reply_text("\n".join(lines))
+
+async def paper_sell(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    chat_id = _chat_id(update)
+    if chat_id is None or not update.message:
+        return
+    if not context.args:
+        await update.message.reply_text("Формат: /paper_sell MINT")
+        return
+    sold = manual_paper_sell(chat_id, context.args[0].strip())
+    if not sold:
+        await update.message.reply_text("Открытая виртуальная позиция с таким адресом не найдена.")
+    else:
+        total = sum(x["pnl"] for x in sold)
+        await update.message.reply_text(f"Виртуальная позиция закрыта. P/L: ${total:+.2f}")
+
+def format_analysis(token: dict, analysis: dict) -> str:
+    score = analysis["score"]
+    label = "высокий" if score >= 75 else "средний" if score >= 50 else "низкий"
+    lines = [
+        "🔎 АНАЛИЗ НОВОГО ТОКЕНА",
+        f"Название: {escape(token.get('name','Unknown')[:80])}",
+        f"Тикер: {escape(token.get('symbol','?')[:20])}",
+        f"Рейтинг данных: {score}/100 ({label})",
+        f"Ликвидность: ${analysis['liquidity_usd']:,.0f}",
+        f"Объём за 5 мин: ${analysis['volume_5m_usd']:,.0f}",
+        f"Покупки/продажи за 5 мин: {analysis['buys_5m']}/{analysis['sells_5m']}",
+        f"Изменение цены за 5 мин: {analysis['change_5m']:+.1f}%",
+    ]
+    if analysis.get("price_usd"):
+        lines.append(f"Цена: ${analysis['price_usd']:.10f}")
+    lines.append("Риски: " + "; ".join(analysis["warnings"]))
+    lines.append(f"Адрес: {token['mint']}")
+    if analysis.get("pair_url"):
+        lines.append(f"DEX: {analysis['pair_url']}")
+    lines.append("Оценка не является гарантией роста или проверкой безопасности контракта.")
     return "\n".join(lines)
 
+async def analyze_queue_worker(application: Application) -> None:
+    queue = application.bot_data["analysis_queue"]
+    while True:
+        token = await queue.get()
+        try:
+            await asyncio.sleep(5)
+            pair = await asyncio.to_thread(fetch_market_data, token["mint"])
+            if not pair:
+                await asyncio.sleep(25)
+                pair = await asyncio.to_thread(fetch_market_data, token["mint"])
+            if not pair:
+                continue
+            analysis = score_market_data(pair)
+            subscribers = list(application.bot_data.get("monitor_subscribers", set()))
+            for chat_id in subscribers:
+                try:
+                    await application.bot.send_message(chat_id, format_analysis(token, analysis))
+                    entry = open_paper_position(chat_id, float(START_BALANCE), token, analysis)
+                    if entry:
+                        await application.bot.send_message(
+                            chat_id, entry + "\nАвтоматическая виртуальная сделка; реальной транзакции нет.")
+                except TelegramError:
+                    logger.exception("Could not send analysis to chat %s", chat_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Token analysis failed")
+        finally:
+            queue.task_done()
+
+async def price_monitor(application: Application) -> None:
+    while True:
+        try:
+            # Query unique mints across all open paper positions.
+            import sqlite3
+            db_path = os.getenv("PUMP_AI_DB", "pump_ai.db")
+            with sqlite3.connect(db_path) as db:
+                mints = [r[0] for r in db.execute(
+                    "SELECT DISTINCT mint FROM positions WHERE status='OPEN'").fetchall()]
+            for mint in mints:
+                pair = await asyncio.to_thread(fetch_market_data, mint)
+                if not pair:
+                    continue
+                price = float(pair.get("priceUsd") or 0)
+                for closed in update_position_price(mint, price):
+                    try:
+                        await application.bot.send_message(
+                            closed["chat_id"],
+                            f"📉 Виртуальная позиция {closed['symbol']} закрыта: {closed['reason']}\n"
+                            f"P/L: ${closed['pnl']:+.2f} ({closed['pnl_pct']:+.1f}%).")
+                    except TelegramError:
+                        logger.exception("Could not send paper close alert")
+                await asyncio.sleep(1)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Paper price monitor failed")
+        await asyncio.sleep(60)
 
 async def pumpportal_listener(application: Application) -> None:
-    """One WebSocket connection for the free new-token stream; reconnect on failure."""
     while True:
         try:
             logger.info("Connecting to PumpPortal new-token stream")
-            async with websockets.connect(
-                PUMPPORTAL_WS, ping_interval=20, ping_timeout=20, close_timeout=10
-            ) as websocket:
+            async with websockets.connect(PUMPPORTAL_WS, ping_interval=20,
+                                          ping_timeout=20, close_timeout=10) as websocket:
                 await websocket.send(json.dumps({"method": "subscribeNewToken"}))
                 logger.info("Subscribed to PumpPortal new-token stream")
                 async for raw_message in websocket:
                     try:
                         event = json.loads(raw_message)
                     except (json.JSONDecodeError, TypeError):
-                        logger.warning("Ignoring non-JSON PumpPortal message")
                         continue
                     if not isinstance(event, dict) or not event.get("mint"):
                         continue
-                    subscribers = list(application.bot_data.get("monitor_subscribers", set()))
-                    if not subscribers:
+                    token = {"mint": str(event["mint"]),
+                             "name": str(event.get("name") or "Без названия"),
+                             "symbol": str(event.get("symbol") or "—")}
+                    seen = application.bot_data["seen_mints"]
+                    if token["mint"] in seen:
                         continue
-                    message = format_token_event(event)
-                    for chat_id in subscribers:
-                        try:
-                            await application.bot.send_message(chat_id=chat_id, text=message)
-                        except TelegramError:
-                            logger.exception("Could not send token alert to chat %s", chat_id)
+                    seen.add(token["mint"])
+                    if len(seen) > 5000:
+                        seen.clear()
+                    queue = application.bot_data["analysis_queue"]
+                    try:
+                        queue.put_nowait(token)
+                    except asyncio.QueueFull:
+                        logger.warning("Analysis queue full; skipping token %s", token["mint"])
         except asyncio.CancelledError:
             raise
         except Exception:
             logger.exception("PumpPortal stream disconnected; retrying in 5 seconds")
             await asyncio.sleep(5)
 
-
 async def post_init(application: Application) -> None:
+    init_db(float(START_BALANCE))
     application.bot_data["monitor_subscribers"] = set()
-    application.bot_data["pumpportal_task"] = asyncio.create_task(
-        pumpportal_listener(application)
-    )
-
+    application.bot_data["analysis_queue"] = asyncio.Queue(maxsize=100)
+    application.bot_data["seen_mints"] = set()
+    application.bot_data["background_tasks"] = [
+        asyncio.create_task(pumpportal_listener(application)),
+        asyncio.create_task(analyze_queue_worker(application)),
+        asyncio.create_task(price_monitor(application)),
+    ]
 
 async def post_shutdown(application: Application) -> None:
-    task = application.bot_data.get("pumpportal_task")
-    if task:
+    for task in application.bot_data.get("background_tasks", []):
         task.cancel()
+    for task in application.bot_data.get("background_tasks", []):
         try:
             await task
         except asyncio.CancelledError:
             pass
 
-
 def main() -> None:
     if not TOKEN:
         raise RuntimeError("Не задан TELEGRAM_BOT_TOKEN. Добавь переменную в Railway.")
     if not SIMULATION_MODE:
-        raise RuntimeError(
-            "Эта версия поддерживает только SIMULATION_MODE=true. "
-            "Реальная торговля не реализована."
-        )
-
-    app = (
-        Application.builder()
-        .token(TOKEN)
-        .post_init(post_init)
-        .post_shutdown(post_shutdown)
-        .build()
-    )
-    app.add_handler(CommandHandler("start", start))
-    app.add_handler(CommandHandler("help", help_command))
-    app.add_handler(CommandHandler("balance", balance))
-    app.add_handler(CommandHandler("status", status))
-    app.add_handler(CommandHandler("monitor_on", monitor_on))
-    app.add_handler(CommandHandler("monitor_off", monitor_off))
-
-    logger.info("PUMP AI starting in simulation mode")
+        raise RuntimeError("Только SIMULATION_MODE=true. Реальная торговля не реализована.")
+    app = (Application.builder().token(TOKEN).post_init(post_init)
+           .post_shutdown(post_shutdown).build())
+    for command, callback in [
+        ("start", start), ("help", help_command), ("balance", balance),
+        ("status", status), ("monitor_on", monitor_on), ("monitor_off", monitor_off),
+        ("paper_on", paper_on), ("paper_off", paper_off), ("portfolio", portfolio),
+        ("paper_sell", paper_sell),
+    ]:
+        app.add_handler(CommandHandler(command, callback))
+    logger.info("PUMP AI starting in SIMULATION ONLY mode")
     app.run_polling()
-
 
 if __name__ == "__main__":
     main()
