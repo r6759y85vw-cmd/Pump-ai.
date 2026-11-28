@@ -10,9 +10,10 @@ from typing import Any
 DB_PATH = os.getenv("PUMP_AI_DB", "pump_ai.db")
 PAPER_TRADE_USD = 2.0
 MAX_OPEN_POSITIONS = 5
-ENTRY_SCORE = 75
-MIN_LIQUIDITY_USD = 10000.0
-MIN_VOLUME_5M_USD = 1000.0
+# Softer paper-entry thresholds for the overnight observation run.
+ENTRY_SCORE = 60
+MIN_LIQUIDITY_USD = 3000.0
+MIN_VOLUME_5M_USD = 300.0
 STOP_LOSS_PCT = -20.0
 TAKE_PROFIT_PCT = 40.0
 SIMULATED_FEE_PCT = 0.01
@@ -76,17 +77,43 @@ def get_portfolio(chat_id: int, start_balance: float) -> dict[str, Any]:
     }
 
 
+def paper_entry_skip_reason(chat_id: int, start_balance: float, token: dict,
+                            analysis: dict) -> str | None:
+    """Explain why a candidate did not become a virtual position."""
+    if analysis["score"] < ENTRY_SCORE:
+        return "рейтинг " + str(analysis["score"]) + "/100 ниже порога " + str(ENTRY_SCORE)
+    if analysis["liquidity_usd"] < MIN_LIQUIDITY_USD:
+        return "ликвидность ниже минимума $" + format(MIN_LIQUIDITY_USD, ",.0f")
+    if analysis["volume_5m_usd"] < MIN_VOLUME_5M_USD:
+        return "объём за 5 минут ниже минимума $" + format(MIN_VOLUME_5M_USD, ",.0f")
+    price = analysis.get("price_usd")
+    if not price or price <= 0:
+        return "не удалось получить корректную цену"
+    account = ensure_account(chat_id, start_balance)
+    if not account["paper_enabled"]:
+        return "автосимуляция выключена"
+    with _connect() as db:
+        existing = db.execute(
+            "SELECT id FROM positions WHERE chat_id=? AND mint=? AND status='OPEN'",
+            (chat_id, token["mint"])).fetchone()
+        count = db.execute(
+            "SELECT COUNT(*) AS n FROM positions WHERE chat_id=? AND status='OPEN'",
+            (chat_id,)).fetchone()["n"]
+        balance = db.execute("SELECT balance FROM accounts WHERE chat_id=?",
+                              (chat_id,)).fetchone()["balance"]
+    if existing:
+        return "по этому токену уже есть открытая виртуальная позиция"
+    if count >= MAX_OPEN_POSITIONS:
+        return "достигнут лимит " + str(MAX_OPEN_POSITIONS) + " открытых позиций"
+    if min(PAPER_TRADE_USD, float(balance)) < 0.5:
+        return "недостаточно виртуального баланса"
+    return None
+
+
 def open_paper_position(chat_id: int, start_balance: float, token: dict,
                         analysis: dict) -> str | None:
     """Open a simulated position only; never sends a blockchain transaction."""
-    if analysis["score"] < ENTRY_SCORE:
-        return None
-    if analysis["liquidity_usd"] < MIN_LIQUIDITY_USD:
-        return None
-    if analysis["volume_5m_usd"] < MIN_VOLUME_5M_USD:
-        return None
-    price = analysis.get("price_usd")
-    if not price or price <= 0:
+    if paper_entry_skip_reason(chat_id, start_balance, token, analysis) is not None:
         return None
     account = ensure_account(chat_id, start_balance)
     if not account["paper_enabled"]:
