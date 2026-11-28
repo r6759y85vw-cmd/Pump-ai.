@@ -1,51 +1,57 @@
 # PUMP AI
 
-Telegram-controlled Pump AI starter project. The initial version runs in **simulation mode only** and does not connect to a wallet, sign transactions, or place real trades.
+Telegram bot for Pump.fun token monitoring, market-data screening, and **virtual paper trading only**.
+
+## Safety boundary
+
+- No wallet connection, private keys, transaction signing, real buys, or real sells.
+- Startup is blocked unless `SIMULATION_MODE=true`.
+- Paper positions are database records only; they do not touch Solana.
+- The score is a market-activity indicator, not a guarantee, investment recommendation, or smart-contract audit.
 
 ## Current features
 
-- Telegram commands: `/start`, `/help`, `/status`, `/balance`
-- Configurable simulated starting balance (default: **$20**)
-- Simulation mode is enabled by default
-- No private keys or wallet secrets are required
-
-## Requirements
-
-- Python 3.10+
-- A Telegram bot token from BotFather
-
-## Setup
-
-1. Clone this repository.
-2. Install dependencies:
-
-   ```bash
-   pip install -r requirements.txt
-   ```
-
-3. Copy `.env.example` to `.env`.
-4. Put your Telegram bot token in `.env`.
-5. Run:
-
-   ```bash
-   python bot.py
-   ```
+- Free PumpPortal `subscribeNewToken` WebSocket stream.
+- DexScreener public market data for Solana token pools.
+- Transparent 0–100 activity score using liquidity, 5-minute volume, transaction count, buy/sell ratio, and short-term price change.
+- Warnings when liquidity or activity is low; holder distribution and contract risks are explicitly marked as unchecked.
+- Optional automatic paper entries, with a $2 virtual stake, maximum 5 open positions, a virtual 1% fee, -20% stop-loss, and +40% take-profit.
+- SQLite paper portfolio and trade history.
+- Starting virtual balance: $20 per Telegram chat (configurable).
 
 ## Telegram commands
 
 - `/start` — initialize the bot
+- `/help` — show all commands
+- `/status` — runtime mode and monitor status
+- `/balance` — free virtual balance
+- `/monitor_on` — receive new-token analysis
+- `/monitor_off` — stop new-token notifications
+- `/paper_on` — enable automatic virtual entries (also enables analysis notifications)
+- `/paper_off` — stop opening new virtual positions; existing positions keep being tracked
+- `/portfolio` — show balance, open positions, and virtual P/L
+- `/paper_sell MINT` — close a virtual position by token mint address
 - `/help` — show commands
-- `/status` — show runtime mode and configuration
-- `/balance` — show simulated balance
 
-## Safety
+## Market-data limitations
 
-This repository is a development scaffold, not a profitable-trading system. It does not fetch token prices or execute blockchain transactions. Keep `SIMULATION_MODE=true` while testing. Never commit `.env`, seed phrases, private keys, or API secrets.
+PumpPortal's free new-token stream reports token creation events, not ongoing per-token trades. The bot therefore looks up pools and aggregate market data through DexScreener. A brand-new token may not have an indexed pool yet, so its analysis can be skipped until a pool appears. Holder concentration, mint/freeze authority, and contract-level security are not audited by this score. A high score must not be interpreted as proof that a token is safe.
 
-## Planned modules
+## Persistence on Railway
 
-- Market-data adapter
-- Token screening and risk checks
-- Paper-trading engine with trade history
-- Telegram controls for simulation
-- Tests and structured logging
+The SQLite file defaults to `pump_ai.db` in the service working directory. Railway's container filesystem may be replaced during redeploys. To keep the virtual portfolio across deployments, attach a Railway Volume (for example mounted at `/data`) and set `PUMP_AI_DB=/data/pump_ai.db` in the service Variables.
+
+## Setup
+
+1. Clone this repository.
+2. Install dependencies with `pip install -r requirements.txt`.
+3. Copy `.env.example` to `.env` and set the Telegram bot token.
+4. Keep `SIMULATION_MODE=true`.
+5. Run `python bot.py`.
+
+## Environment variables
+
+- `TELEGRAM_BOT_TOKEN` — token from @BotFather; store it only in Railway Variables or local `.env`.
+- `SIMULATION_MODE=true` — required safety switch.
+- `START_BALANCE_USD=20` — virtual starting balance.
+- `PUMP_AI_DB=pump_ai.db` — optional SQLite path; use a mounted volume path on Railway for durable storage.
