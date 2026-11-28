@@ -89,6 +89,7 @@ async def paper_on(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     chat_id = _chat_id(update)
     if chat_id is not None and update.message:
         set_paper_enabled(chat_id, float(START_BALANCE), True)
+        context.application.bot_data.setdefault("monitor_subscribers", set()).add(chat_id)
         await update.message.reply_text(
             "Автоматическая СИМУЛЯЦИЯ включена. Виртуальные входы: до $2 на токен, "
             "не более 5 открытых позиций. Реальные средства не используются.")
