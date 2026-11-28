@@ -16,8 +16,8 @@ from telegram.ext import Application, CommandHandler, ContextTypes
 
 from analytics import (
     fetch_market_data, get_portfolio, init_db, manual_paper_sell,
-    open_paper_position, score_market_data, set_paper_enabled,
-    update_position_price,
+    open_paper_position, paper_entry_skip_reason, score_market_data,
+    set_paper_enabled, update_position_price,
 )
 
 load_dotenv()
@@ -180,6 +180,12 @@ async def analyze_queue_worker(application: Application) -> None:
                     if entry:
                         await application.bot.send_message(
                             chat_id, entry + "\nАвтоматическая виртуальная сделка; реальной транзакции нет.")
+                    else:
+                        reason = paper_entry_skip_reason(
+                            chat_id, float(START_BALANCE), token, analysis)
+                        if reason:
+                            await application.bot.send_message(
+                                chat_id, "⏭️ Виртуальный вход пропущен: " + reason)
                 except TelegramError:
                     logger.exception("Could not send analysis to chat %s", chat_id)
         except asyncio.CancelledError:
