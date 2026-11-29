@@ -9,10 +9,10 @@ from typing import Any
 
 DB_PATH = os.getenv("PUMP_AI_DB", "pump_ai.db")
 PAPER_TRADE_USD = 2.0
-MAX_OPEN_POSITIONS = 5
+MAX_OPEN_POSITIONS = 10
 # Softer paper-entry thresholds for the overnight observation run.
 # TEMPORARY TEST MODE: disable token-quality filters; restore after validation.
-ENTRY_SCORE = 0
+ENTRY_SCORE = 40
 MIN_LIQUIDITY_USD = 0.0
 MIN_VOLUME_5M_USD = 0.0
 STOP_LOSS_PCT = -20.0
