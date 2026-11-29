@@ -97,7 +97,7 @@ async def paper_on(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         context.application.bot_data.setdefault("monitor_subscribers", set()).add(chat_id)
         await update.message.reply_text(
             "Автоматическая СИМУЛЯЦИЯ включена. Размер виртуального входа зависит от уверенности ИИ: "
-            "$0.50–$2.00 на токен; максимум 10 открытых позиций. Реальные средства не используются.")
+            "$1–$10 на токен в зависимости от уверенности ИИ и свободного баланса; максимум 10 открытых позиций. Реальные средства не используются.")
 
 async def paper_off(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     chat_id = _chat_id(update)
