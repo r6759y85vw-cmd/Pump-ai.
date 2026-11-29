@@ -220,10 +220,18 @@ def get_trade_history(chat_id: int, limit: int = 10) -> dict[str, Any]:
                WHERE chat_id=? AND status='CLOSED'
                ORDER BY id DESC LIMIT ?""",
             (chat_id, max(1, min(int(limit), 50)))).fetchall()
+        open_rows = db.execute(
+            """SELECT id, mint, symbol, name, invested, entry_price,
+                      current_price, opened_at
+               FROM positions
+               WHERE chat_id=? AND status='OPEN'
+               ORDER BY id DESC LIMIT ?""",
+            (chat_id, max(1, min(int(limit), 50)))).fetchall()
     return {
         "total": int(summary["total"]),
         "realized": float(summary["realized"]),
         "trades": [dict(row) for row in rows],
+        "open_positions": [dict(row) for row in open_rows],
     }
 
 
