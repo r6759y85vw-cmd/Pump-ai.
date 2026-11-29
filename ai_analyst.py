@@ -1,6 +1,6 @@
 """GigaChat risk assessment for PUMP AI. Fail closed on any API error."""
 from __future__ import annotations
-import json, os, ssl, threading, time, urllib.error, urllib.parse, urllib.request, uuid
+import hashlib, json, os, ssl, threading, time, urllib.error, urllib.parse, urllib.request, uuid
 from typing import Any
 
 GIGACHAT_MODEL = os.getenv("GIGACHAT_MODEL", "GigaChat").strip()
@@ -14,9 +14,37 @@ _expires_at = 0.0
 def ai_is_configured() -> bool:
     return bool(os.getenv("GIGACHAT_AUTH_KEY", "").strip())
 
+# Russian Trusted Root CA, published by the Russian Ministry of Digital Development.
+# SHA-256 pin is checked before the certificate is trusted.
+_RUSSIAN_CA_URL = "https://gu-st.ru/content/lending/russian_trusted_root_ca_pem.crt"
+_RUSSIAN_CA_SHA256 = "D26D2D0231B7C39F92CC738512BA54103519E4405D68B5BD703E9788CA8ECF31"
+_ssl_context = None
+_ssl_context_lock = threading.Lock()
+
+def _gigachat_ssl_context() -> ssl.SSLContext:
+    global _ssl_context
+    with _ssl_context_lock:
+        if _ssl_context is not None:
+            return _ssl_context
+        ca = os.getenv('GIGACHAT_CA_CERT', '').strip()
+        if not ca:
+            # Bootstrap download contains no credentials. TLS is pinned by the
+            # certificate's independently published SHA-256 fingerprint below.
+            bootstrap = ssl._create_unverified_context()
+            req = urllib.request.Request(_RUSSIAN_CA_URL, headers={'User-Agent': 'PUMP-AI/1.0'})
+            with urllib.request.urlopen(req, timeout=20, context=bootstrap) as response:
+                ca = response.read(100000).decode('ascii')
+            if ca.count('-----BEGIN CERTIFICATE-----') != 1:
+                raise RuntimeError('Downloaded Russian CA bundle has an unexpected PEM format')
+            der = ssl.PEM_cert_to_DER_cert(ca)
+            fingerprint = hashlib.sha256(der).hexdigest().upper()
+            if fingerprint != _RUSSIAN_CA_SHA256:
+                raise RuntimeError('Russian Root CA fingerprint mismatch; refusing to trust certificate')
+        _ssl_context = ssl.create_default_context(cadata=ca)
+        return _ssl_context
+
 def _request(url: str, data: bytes, headers: dict[str, str]) -> dict[str, Any]:
-    ca = os.getenv('GIGACHAT_CA_CERT', '').strip()
-    context = ssl.create_default_context(cadata=ca or None)
+    context = _gigachat_ssl_context()
     req = urllib.request.Request(url, data=data, headers=headers, method='POST')
     try:
         with urllib.request.urlopen(req, timeout=35, context=context) as response:
