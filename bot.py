@@ -110,10 +110,10 @@ async def ai_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.message:
         configured = ai_is_configured()
         await update.message.reply_text(
-            "🤖 AI TRADER STATUS\\n"
-            f"API key: {'установлен' if configured else 'НЕ установлен'}\\n"
-            f"Модель: {AI_MODEL}\\n"
-            f"Режим: {'анализ включён' if configured else 'входы заблокированы до настройки ключа'}\\n"
+            "🤖 AI TRADER STATUS\n"
+            f"API key: {'установлен' if configured else 'НЕ установлен'}\n"
+            f"Модель: {AI_MODEL}\n"
+            f"Режим: {'анализ включён' if configured else 'входы заблокированы до настройки ключа'}\n"
             "ИИ оценивает только доступные рыночные данные DexScreener. "
             "Проверка dev-кошельков, bundle-групп и holder distribution пока не подключена."
         )
