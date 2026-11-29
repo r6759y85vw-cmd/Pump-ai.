@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import os
+import sqlite3
 from decimal import Decimal, InvalidOperation
 from html import escape
 
@@ -317,7 +318,15 @@ async def pumpportal_listener(application: Application) -> None:
 
 async def post_init(application: Application) -> None:
     init_db(float(START_BALANCE))
-    application.bot_data["monitor_subscribers"] = set()
+    # Restore chats that had automatic paper trading enabled before a Railway restart.
+    db_path = os.getenv("PUMP_AI_DB", "pump_ai.db")
+    with sqlite3.connect(db_path) as db:
+        enabled_chats = db.execute(
+            "SELECT chat_id FROM accounts WHERE paper_enabled=1"
+        ).fetchall()
+    application.bot_data["monitor_subscribers"] = {int(row[0]) for row in enabled_chats}
+    logger.info("Restored %s paper-trading monitor subscribers",
+                len(application.bot_data["monitor_subscribers"]))
     await application.bot.set_my_commands([
         BotCommand("start", "Запустить бота"),
         BotCommand("balance", "Свободный виртуальный баланс"),
