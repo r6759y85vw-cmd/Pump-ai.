@@ -17,7 +17,7 @@ Telegram bot for Pump.fun token monitoring, market-data screening, and **virtual
 - OpenAI Responses API risk opinion for candidates passing the deterministic pre-filter; virtual entries require AI approval with confidence >=70 and low/medium risk. AI/API failures block entries.
 - AI is limited to supplied DexScreener data. Developer wallets, bundle groups, holder distribution, mint/freeze authority, and social checks are not yet integrated.
 - Warnings when liquidity or activity is low; holder distribution and contract risks are explicitly marked as unchecked.
-- Optional automatic paper entries, with a $2 virtual stake, maximum 5 open positions, a virtual 1% fee, -20% stop-loss, and +40% take-profit.
+- Optional automatic paper entries, with a $2 virtual stake, maximum 10 open positions, a virtual 1% fee, -20% stop-loss, and +40% take-profit.
 - SQLite paper portfolio and trade history.
 - Starting virtual balance: $20 per Telegram chat (configurable).
 
