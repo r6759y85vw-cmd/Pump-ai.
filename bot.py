@@ -15,6 +15,8 @@ from telegram import BotCommand, Update
 from telegram.error import TelegramError
 from telegram.ext import Application, CommandHandler, ContextTypes
 
+from ai_analyst import analyze_token_with_ai, ai_is_configured, AI_MODEL
+
 from analytics import (
     fetch_market_data, get_portfolio, get_trade_history, init_db, manual_paper_sell,
     open_paper_position, paper_entry_skip_reason, score_market_data,
@@ -73,6 +75,7 @@ async def status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             f"Стартовый виртуальный депозит: ${START_BALANCE:.2f}\n"
             f"Мониторинг новых токенов: {'включён' if enabled else 'выключен'}\n"
             f"Автосимуляция: {'включена' if p and p['paper_enabled'] else 'выключена'}\n"
+            f"ИИ-анализ: {'подключён' if ai_is_configured() else 'не настроен — входы заблокированы'} ({AI_MODEL})\\n"
             "Реальные сделки, кошельки и транзакции: отсутствуют")
 
 async def monitor_on(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -102,6 +105,18 @@ async def paper_off(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         set_paper_enabled(chat_id, float(START_BALANCE), False)
         await update.message.reply_text(
             "Новые виртуальные входы остановлены. Открытые позиции продолжают отслеживаться.")
+
+async def ai_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message:
+        configured = ai_is_configured()
+        await update.message.reply_text(
+            "🤖 AI TRADER STATUS\\n"
+            f"API key: {'установлен' if configured else 'НЕ установлен'}\\n"
+            f"Модель: {AI_MODEL}\\n"
+            f"Режим: {'анализ включён' if configured else 'входы заблокированы до настройки ключа'}\\n"
+            "ИИ оценивает только доступные рыночные данные DexScreener. "
+            "Проверка dev-кошельков, bundle-групп и holder distribution пока не подключена."
+        )
 
 async def portfolio(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     chat_id = _chat_id(update)
@@ -210,6 +225,11 @@ def format_analysis(token: dict, analysis: dict) -> str:
     if analysis.get("price_usd"):
         lines.append(f"Цена: ${analysis['price_usd']:.10f}")
     lines.append("Риски: " + "; ".join(analysis["warnings"]))
+    if analysis.get("ai_status") == "ok":
+        lines.append("🤖 ИИ: " + str(analysis["ai_decision"]).upper() + " | уверенность " + str(analysis["ai_confidence"]) + "% | риск " + str(analysis["ai_risk_level"]))
+        lines.append("Мнение ИИ: " + "; ".join(analysis.get("ai_reasons", [])))
+    else:
+        lines.append("🤖 ИИ: вход заблокирован — " + str(analysis.get("ai_status", "не проверен")))
     lines.append(f"Адрес: {token['mint']}")
     if analysis.get("pair_url"):
         lines.append(f"DEX: {analysis['pair_url']}")
@@ -229,6 +249,23 @@ async def analyze_queue_worker(application: Application) -> None:
             if not pair:
                 continue
             analysis = score_market_data(pair)
+            # Ask the model only after the deterministic market pre-filter.
+            # AI is advisory; hard-coded score/price gates remain authoritative.
+            if analysis["score"] >= 40 and analysis.get("price_usd"):
+                ai_result = await asyncio.to_thread(analyze_token_with_ai, token, analysis)
+            else:
+                ai_result = {
+                    "status": "prefilter_block", "approved": False, "decision": "skip",
+                    "confidence": 0, "risk_level": "unknown",
+                    "reasons": ["Рыночный фильтр не пройден; запрос к ИИ не отправлялся"],
+                    "missing_data": [],
+                }
+            analysis["ai_status"] = ai_result["status"]
+            analysis["ai_approved"] = bool(ai_result["approved"])
+            analysis["ai_decision"] = ai_result["decision"]
+            analysis["ai_confidence"] = ai_result["confidence"]
+            analysis["ai_risk_level"] = ai_result["risk_level"]
+            analysis["ai_reasons"] = ai_result["reasons"]
             subscribers = list(application.bot_data.get("monitor_subscribers", set()))
             for chat_id in subscribers:
                 try:
@@ -332,6 +369,7 @@ async def post_init(application: Application) -> None:
         BotCommand("balance", "Свободный виртуальный баланс"),
         BotCommand("status", "Режим и мониторинг"),
         BotCommand("portfolio", "Баланс и открытые позиции"),
+        BotCommand("ai_status", "Состояние ИИ-анализа"),
         BotCommand("info", "История виртуальных сделок"),
         BotCommand("monitor_on", "Включить мониторинг"),
         BotCommand("monitor_off", "Выключить уведомления"),
@@ -366,7 +404,7 @@ def main() -> None:
            .post_shutdown(post_shutdown).build())
     for command, callback in [
         ("start", start), ("help", help_command), ("balance", balance),
-        ("status", status), ("monitor_on", monitor_on), ("monitor_off", monitor_off),
+        ("status", status), ("ai_status", ai_status), ("monitor_on", monitor_on), ("monitor_off", monitor_off),
         ("paper_on", paper_on), ("paper_off", paper_off), ("portfolio", portfolio),
         ("info", info), ("paper_sell", paper_sell),
     ]:
