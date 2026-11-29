@@ -29,7 +29,7 @@ SIMULATION_MODE = os.getenv("SIMULATION_MODE", "true").lower() == "true"
 PUMPPORTAL_WS = "wss://pumpportal.fun/api/data"
 
 try:
-    START_BALANCE = Decimal(os.getenv("START_BALANCE_USD", "20"))
+    START_BALANCE = Decimal(os.getenv("START_BALANCE_USD", "100"))
 except InvalidOperation:
     raise ValueError("START_BALANCE_USD must be a valid number")
 
