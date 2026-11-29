@@ -11,8 +11,12 @@ _lock = threading.Lock()
 _cached_token = None
 _expires_at = 0.0
 
+def _gigachat_auth_key() -> str:
+    # Support both names used in Railway Variables and older deployments.
+    return (os.getenv("GIGACHAT_AUTH_KEY") or os.getenv("GIGACHAT_API_KEY") or "").strip()
+
 def ai_is_configured() -> bool:
-    return bool(os.getenv("GIGACHAT_AUTH_KEY", "").strip())
+    return bool(_gigachat_auth_key())
 
 # Russian Trusted Root CA, published by the Russian Ministry of Digital Development.
 # SHA-256 pin is checked before the certificate is trusted.
@@ -55,7 +59,7 @@ def _request(url: str, data: bytes, headers: dict[str, str]) -> dict[str, Any]:
 
 def _access_token() -> str:
     global _cached_token, _expires_at
-    key = os.getenv("GIGACHAT_AUTH_KEY", "").strip()
+    key = _gigachat_auth_key()
     if not key:
         raise RuntimeError('GIGACHAT_AUTH_KEY is not configured')
     with _lock:
@@ -116,6 +120,6 @@ def analyze_token_with_ai(token: dict, market: dict) -> dict[str, Any]:
             'reasons':[str(x)[:180] for x in parsed['reasons'][:5]],
             'missing_data':[str(x)[:100] for x in parsed['missing_data'][:5]]}
     except Exception as exc:
-        msg = str(exc).replace(os.getenv('GIGACHAT_AUTH_KEY','__none__'),'[redacted]')
+        msg = str(exc).replace(_gigachat_auth_key() or '__none__','[redacted]')
         return {'status':'api_error','approved':False,'decision':'skip','confidence':0,
             'risk_level':'unknown','reasons':['Ошибка GigaChat: '+msg[:350]],'missing_data':[]}
