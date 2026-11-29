@@ -10,12 +10,12 @@ from html import escape
 
 import websockets
 from dotenv import load_dotenv
-from telegram import Update
+from telegram import BotCommand, Update
 from telegram.error import TelegramError
 from telegram.ext import Application, CommandHandler, ContextTypes
 
 from analytics import (
-    fetch_market_data, get_portfolio, init_db, manual_paper_sell,
+    fetch_market_data, get_portfolio, get_trade_history, init_db, manual_paper_sell,
     open_paper_position, paper_entry_skip_reason, score_market_data,
     set_paper_enabled, update_position_price,
 )
@@ -41,7 +41,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await update.message.reply_text(
             "PUMP AI подключён. Только наблюдение и виртуальная симуляция.\n"
             "Команды: /balance, /status, /monitor_on, /monitor_off, "
-            "/paper_on, /paper_off, /portfolio, /paper_sell MINT, /help")
+            "/paper_on, /paper_off, /portfolio, /info, /paper_sell MINT, /help")
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.message:
@@ -52,6 +52,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             "/paper_on — включить автоматические виртуальные сделки\n"
             "/paper_off — выключить новые виртуальные входы\n"
             "/portfolio — виртуальный портфель и открытые позиции\n"
+            "/info — история виртуальных сделок и общий результат\n"
             "/paper_sell MINT — закрыть виртуальную позицию по адресу токена\n"
             "/help — список команд")
 
@@ -122,6 +123,61 @@ async def portfolio(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         pct = (price / entry - 1) * 100 if entry else 0
         lines.append(f"• {escape(pos['symbol'])}: {pct:+.1f}% | {pos['mint']}")
     await update.message.reply_text("\n".join(lines))
+
+async def info(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Show recent closed trades and currently open virtual positions."""
+    chat_id = _chat_id(update)
+    if chat_id is None or not update.message:
+        return
+    history = get_trade_history(chat_id, limit=10)
+    closed = history["trades"]
+    opened = history.get("open_positions", [])
+    lines = [
+        "ℹ️ INFO — ИСТОРИЯ СДЕЛОК",
+        f"Закрытых сделок всего: {history['total']}",
+        f"Общий реализованный P/L: ${history['realized']:+.2f}",
+        "",
+        "🟡 ОТКРЫТЫЕ ПОЗИЦИИ",
+    ]
+    if not opened:
+        lines.append("Открытых позиций нет.")
+    else:
+        for trade in opened:
+            entry = float(trade["entry_price"] or 0)
+            current = float(trade["current_price"] or 0)
+            invested = float(trade["invested"] or 0)
+            pnl = ((current / entry - 1) * 100) if entry else 0
+            lines.extend([
+                f"🟡 {escape(str(trade['symbol']))} — {escape(str(trade['name'])[:50])}",
+                f"Вложено: ${invested:.2f} | Изменение цены: {pnl:+.1f}%",
+                f"Вход: ${entry:.10f} | Сейчас: ${current:.10f}",
+                f"MINT: <code>{escape(str(trade['mint']))}</code>",
+                "",
+            ])
+    lines.append("🔒 ПОСЛЕДНИЕ ЗАКРЫТЫЕ СДЕЛКИ")
+    if not closed:
+        lines.append("Завершённых сделок пока нет.")
+    else:
+        for trade in closed:
+            pnl = float(trade["realized_pnl"] or 0)
+            invested = float(trade["invested"] or 0)
+            pnl_pct = (pnl / invested * 100) if invested else 0
+            reason = trade["close_reason"] or "Причина не сохранена (старая сделка)"
+            closed_at = (trade["closed_at"] or "").replace("T", " ")[:16]
+            lines.extend([
+                f"{'🟢' if pnl >= 0 else '🔴'} {escape(str(trade['symbol']))} — {escape(str(trade['name'])[:50])}",
+                f"P/L: ${pnl:+.2f} ({pnl_pct:+.1f}%) | Вход: ${invested:.2f}",
+                f"Цена входа: ${float(trade['entry_price'] or 0):.10f}",
+                f"Цена выхода: ${float(trade['close_price'] or 0):.10f}",
+                f"Причина: {escape(str(reason))}" + (f" | {escape(closed_at)} UTC" if closed_at else ""),
+                f"MINT: <code>{escape(str(trade['mint']))}</code>",
+                "",
+            ])
+    lines.append("Показаны последние 10 открытых и 10 закрытых позиций. Команда /portfolio — сводка баланса.")
+    message = "\n".join(lines)
+    if len(message) > 3900:
+        message = message[:3870] + "\n…\nСписок сокращён. Полная история хранится в базе."
+    await update.message.reply_text(message, parse_mode="HTML")
 
 async def paper_sell(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     chat_id = _chat_id(update)
@@ -262,6 +318,19 @@ async def pumpportal_listener(application: Application) -> None:
 async def post_init(application: Application) -> None:
     init_db(float(START_BALANCE))
     application.bot_data["monitor_subscribers"] = set()
+    await application.bot.set_my_commands([
+        BotCommand("start", "Запустить бота"),
+        BotCommand("balance", "Свободный виртуальный баланс"),
+        BotCommand("status", "Режим и мониторинг"),
+        BotCommand("portfolio", "Баланс и открытые позиции"),
+        BotCommand("info", "История виртуальных сделок"),
+        BotCommand("monitor_on", "Включить мониторинг"),
+        BotCommand("monitor_off", "Выключить уведомления"),
+        BotCommand("paper_on", "Включить автосимуляцию"),
+        BotCommand("paper_off", "Остановить новые входы"),
+        BotCommand("paper_sell", "Закрыть виртуальную позицию"),
+        BotCommand("help", "Список команд"),
+    ])
     application.bot_data["analysis_queue"] = asyncio.Queue(maxsize=100)
     application.bot_data["seen_mints"] = set()
     application.bot_data["background_tasks"] = [
@@ -290,7 +359,7 @@ def main() -> None:
         ("start", start), ("help", help_command), ("balance", balance),
         ("status", status), ("monitor_on", monitor_on), ("monitor_off", monitor_off),
         ("paper_on", paper_on), ("paper_off", paper_off), ("portfolio", portfolio),
-        ("paper_sell", paper_sell),
+        ("info", info), ("paper_sell", paper_sell),
     ]:
         app.add_handler(CommandHandler(command, callback))
     logger.info("PUMP AI starting in SIMULATION ONLY mode")
