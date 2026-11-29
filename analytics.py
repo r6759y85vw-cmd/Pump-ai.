@@ -11,9 +11,10 @@ DB_PATH = os.getenv("PUMP_AI_DB", "pump_ai.db")
 PAPER_TRADE_USD = 2.0
 MAX_OPEN_POSITIONS = 5
 # Softer paper-entry thresholds for the overnight observation run.
-ENTRY_SCORE = 60
-MIN_LIQUIDITY_USD = 3000.0
-MIN_VOLUME_5M_USD = 300.0
+# TEMPORARY TEST MODE: disable token-quality filters; restore after validation.
+ENTRY_SCORE = 0
+MIN_LIQUIDITY_USD = 0.0
+MIN_VOLUME_5M_USD = 0.0
 STOP_LOSS_PCT = -20.0
 TAKE_PROFIT_PCT = 40.0
 SIMULATED_FEE_PCT = 0.01
@@ -54,6 +55,14 @@ def ensure_account(chat_id: int, start_balance: float) -> sqlite3.Row:
 def set_paper_enabled(chat_id: int, start_balance: float, enabled: bool) -> None:
     ensure_account(chat_id, start_balance)
     with _connect() as db:
+        if enabled:
+            # For a fresh test account, apply the configured starting balance once.
+            # Do not overwrite an account that already has positions or realized P/L.
+            db.execute("""UPDATE accounts SET balance=?
+                          WHERE chat_id=? AND realized_pnl=0
+                          AND NOT EXISTS (SELECT 1 FROM positions
+                                         WHERE positions.chat_id=accounts.chat_id)""",
+                       (start_balance, chat_id))
         db.execute("UPDATE accounts SET paper_enabled=? WHERE chat_id=?",
                    (1 if enabled else 0, chat_id))
 
@@ -114,6 +123,9 @@ def open_paper_position(chat_id: int, start_balance: float, token: dict,
                         analysis: dict) -> str | None:
     """Open a simulated position only; never sends a blockchain transaction."""
     if paper_entry_skip_reason(chat_id, start_balance, token, analysis) is not None:
+        return None
+    price = float(analysis.get("price_usd") or 0)
+    if price <= 0:
         return None
     account = ensure_account(chat_id, start_balance)
     if not account["paper_enabled"]:
