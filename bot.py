@@ -75,7 +75,7 @@ async def status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             f"Стартовый виртуальный депозит: ${START_BALANCE:.2f}\n"
             f"Мониторинг новых токенов: {'включён' if enabled else 'выключен'}\n"
             f"Автосимуляция: {'включена' if p and p['paper_enabled'] else 'выключена'}\n"
-            f"ИИ-анализ: {'подключён' if ai_is_configured() else 'не настроен — входы заблокированы'} ({AI_MODEL})\\n"
+            f"ИИ-анализ: {'подключён' if ai_is_configured() else 'не настроен — входы заблокированы'} ({AI_MODEL})\n"
             "Реальные сделки, кошельки и транзакции: отсутствуют")
 
 async def monitor_on(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
