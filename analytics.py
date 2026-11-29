@@ -94,6 +94,9 @@ def get_portfolio(chat_id: int, start_balance: float) -> dict[str, Any]:
 def paper_entry_skip_reason(chat_id: int, start_balance: float, token: dict,
                             analysis: dict) -> str | None:
     """Explain why a candidate did not become a virtual position."""
+    if not analysis.get("ai_approved", False):
+        reasons = analysis.get("ai_reasons") or ["ИИ не одобрил вход или проверка недоступна"]
+        return "ИИ заблокировал вход: " + "; ".join(str(x) for x in reasons[:3])
     if analysis["score"] < ENTRY_SCORE:
         return "рейтинг " + str(analysis["score"]) + "/100 ниже порога " + str(ENTRY_SCORE)
     if analysis["liquidity_usd"] < MIN_LIQUIDITY_USD:
