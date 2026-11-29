@@ -50,7 +50,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     if update.message:
         await update.message.reply_text(
             "/start — запуск\n/balance — свободный виртуальный баланс\n"
-            "/status — режим и мониторинг\n/monitor_on — включить новые токены\n"
+            "/status — режим и мониторинг\n/ai_status — состояние ИИ\n/monitor_on — включить новые токены\n"
             "/monitor_off — выключить уведомления\n"
             "/paper_on — включить автоматические виртуальные сделки\n"
             "/paper_off — выключить новые виртуальные входы\n"
