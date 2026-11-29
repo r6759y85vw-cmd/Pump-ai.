@@ -15,7 +15,7 @@ from telegram import BotCommand, Update
 from telegram.error import TelegramError
 from telegram.ext import Application, CommandHandler, ContextTypes
 
-from ai_analyst import analyze_token_with_ai, ai_is_configured, AI_MODEL
+from ai_analyst import analyze_token_with_ai, ai_is_configured, GIGACHAT_MODEL
 
 from analytics import (
     fetch_market_data, get_portfolio, get_trade_history, init_db, manual_paper_sell,
@@ -75,7 +75,7 @@ async def status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             f"Стартовый виртуальный депозит: ${START_BALANCE:.2f}\n"
             f"Мониторинг новых токенов: {'включён' if enabled else 'выключен'}\n"
             f"Автосимуляция: {'включена' if p and p['paper_enabled'] else 'выключена'}\n"
-            f"ИИ-анализ: {'подключён' if ai_is_configured() else 'не настроен — входы заблокированы'} ({AI_MODEL})\n"
+            f"ИИ-анализ: {'подключён' if ai_is_configured() else 'не настроен — входы заблокированы'} ({GIGACHAT_MODEL})\n"
             "Реальные сделки, кошельки и транзакции: отсутствуют")
 
 async def monitor_on(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -110,11 +110,11 @@ async def ai_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.message:
         configured = ai_is_configured()
         await update.message.reply_text(
-            "🤖 AI TRADER STATUS\n"
-            f"API key: {'установлен' if configured else 'НЕ установлен'}\n"
-            f"Модель: {AI_MODEL}\n"
+            "🤖 GIGACHAT AI STATUS\n"
+            f"GigaChat Authorization key: {'установлен' if configured else 'НЕ установлен'}\n"
+            f"Модель: {GIGACHAT_MODEL}\n"
             f"Режим: {'анализ включён' if configured else 'входы заблокированы до настройки ключа'}\n"
-            "ИИ оценивает только доступные рыночные данные DexScreener. "
+            "GigaChat оценивает только доступные рыночные данные DexScreener. "
             "Проверка dev-кошельков, bundle-групп и holder distribution пока не подключена."
         )
 
