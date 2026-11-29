@@ -58,6 +58,6 @@ The SQLite file defaults to `pump_ai.db` in the service working directory. Railw
 - `GIGACHAT_AUTH_KEY` — GigaChat Authorization Key, set only in Railway Variables.
 - `GIGACHAT_SCOPE=GIGACHAT_API_PERS` — personal API scope.
 - `GIGACHAT_MODEL=GigaChat` — model used for risk assessment.
-- `GIGACHAT_CA_CERT` — optional PEM CA certificate contents if TLS verification requires it.
-- `START_BALANCE_USD=20` — virtual starting balance.
+- `GIGACHAT_CA_CERT` — PEM contents of the Russian Trusted Root CA certificate required for TLS verification (keep certificate validation enabled).
+- `START_BALANCE_USD=100` — virtual starting balance.
 - `PUMP_AI_DB=pump_ai.db` — optional SQLite path; use a mounted volume path on Railway for durable storage.
