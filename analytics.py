@@ -9,7 +9,7 @@ from typing import Any
 
 DB_PATH = os.getenv("PUMP_AI_DB", "pump_ai.db")
 MIN_POSITION_USD = 1.0
-MAX_POSITION_USD = 100.0
+MAX_POSITION_USD = 10.0
 MAX_OPEN_POSITIONS = 10
 # Softer paper-entry thresholds for the overnight observation run.
 # TEMPORARY TEST MODE: disable token-quality filters; restore after validation.
@@ -93,7 +93,7 @@ def get_portfolio(chat_id: int, start_balance: float) -> dict[str, Any]:
 
 
 def _position_size_usd(confidence: int, balance: float) -> float:
-    """Scale virtual stake linearly from $1 at 70% confidence to $100 at 100%."""
+    """Scale virtual stake linearly from $1 at 70% confidence to $10 at 100%."""
     confidence = max(70, min(100, int(confidence)))
     target = MIN_POSITION_USD + (confidence - 70) * (
         (MAX_POSITION_USD - MIN_POSITION_USD) / 30.0
