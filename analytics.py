@@ -8,7 +8,8 @@ from datetime import datetime, timezone
 from typing import Any
 
 DB_PATH = os.getenv("PUMP_AI_DB", "pump_ai.db")
-PAPER_TRADE_USD = 2.0
+MIN_POSITION_USD = 0.5
+MAX_POSITION_USD = 2.0
 MAX_OPEN_POSITIONS = 10
 # Softer paper-entry thresholds for the overnight observation run.
 # TEMPORARY TEST MODE: disable token-quality filters; restore after validation.
@@ -91,6 +92,20 @@ def get_portfolio(chat_id: int, start_balance: float) -> dict[str, Any]:
     }
 
 
+def _position_size_usd(confidence: int, balance: float) -> float:
+    """Scale virtual stake by AI confidence, within fixed simulation limits."""
+    confidence = max(0, min(100, int(confidence)))
+    if confidence >= 95:
+        target = MAX_POSITION_USD
+    elif confidence >= 85:
+        target = 1.5
+    elif confidence >= 75:
+        target = 1.0
+    else:
+        target = MIN_POSITION_USD
+    return round(min(target, max(0.0, float(balance))), 2)
+
+
 def paper_entry_skip_reason(chat_id: int, start_balance: float, token: dict,
                             analysis: dict) -> str | None:
     """Explain why a candidate did not become a virtual position."""
@@ -122,8 +137,9 @@ def paper_entry_skip_reason(chat_id: int, start_balance: float, token: dict,
         return "по этому токену уже есть открытая виртуальная позиция"
     if count >= MAX_OPEN_POSITIONS:
         return "достигнут лимит " + str(MAX_OPEN_POSITIONS) + " открытых позиций"
-    if min(PAPER_TRADE_USD, float(balance)) < 0.5:
-        return "недостаточно виртуального баланса"
+    stake = _position_size_usd(analysis.get("ai_confidence", 0), float(balance))
+    if stake < MIN_POSITION_USD:
+        return "недостаточно виртуального баланса для минимального входа $0.50"
     return None
 
 
@@ -149,8 +165,8 @@ def open_paper_position(chat_id: int, start_balance: float, token: dict,
             return None
         balance = db.execute("SELECT balance FROM accounts WHERE chat_id=?",
                               (chat_id,)).fetchone()["balance"]
-        stake = min(PAPER_TRADE_USD, float(balance))
-        if stake < 0.5:
+        stake = _position_size_usd(analysis.get("ai_confidence", 0), float(balance))
+        if stake < MIN_POSITION_USD:
             return None
         qty = stake * (1 - SIMULATED_FEE_PCT) / price
         db.execute("UPDATE accounts SET balance=balance-? WHERE chat_id=?", (stake, chat_id))
@@ -160,7 +176,9 @@ def open_paper_position(chat_id: int, start_balance: float, token: dict,
             (chat_id, token["mint"], token.get("symbol","?"), token.get("name","Unknown"),
              qty, stake, price, price, analysis["score"],
              datetime.now(timezone.utc).isoformat()))
-    return f"ВИРТУАЛЬНЫЙ ВХОД: ${stake:.2f} в {token.get('symbol','?')} по ${price:.10f}"
+    confidence = int(analysis.get("ai_confidence", 0))
+    return (f"ВИРТУАЛЬНЫЙ ВХОД: ${stake:.2f} в {token.get('symbol','?')} "
+            f"по ${price:.10f} | уверенность ИИ: {confidence}%")
 
 
 def update_position_price(mint: str, price: float) -> list[dict]:
