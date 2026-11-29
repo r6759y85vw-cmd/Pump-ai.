@@ -41,8 +41,13 @@ def init_db(start_balance: float) -> None:
             qty REAL NOT NULL, invested REAL NOT NULL, entry_price REAL NOT NULL,
             current_price REAL NOT NULL, score INTEGER NOT NULL,
             status TEXT NOT NULL DEFAULT 'OPEN', opened_at TEXT NOT NULL,
-            closed_at TEXT, close_price REAL, realized_pnl REAL
+            closed_at TEXT, close_price REAL, realized_pnl REAL,
+            close_reason TEXT
         )""")
+        # Migrate databases created by earlier bot versions.
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(positions)")}
+        if "close_reason" not in columns:
+            db.execute("ALTER TABLE positions ADD COLUMN close_reason TEXT")
 
 
 def ensure_account(chat_id: int, start_balance: float) -> sqlite3.Row:
@@ -172,9 +177,10 @@ def update_position_price(mint: str, price: float) -> list[dict]:
             pnl = proceeds - float(row["invested"])
             db.execute("UPDATE accounts SET balance=balance+?, realized_pnl=realized_pnl+? WHERE chat_id=?",
                        (proceeds, pnl, row["chat_id"]))
-            db.execute("""UPDATE positions SET status='CLOSED',closed_at=?,close_price=?,realized_pnl=?
+            db.execute("""UPDATE positions
+                          SET status='CLOSED',closed_at=?,close_price=?,realized_pnl=?,close_reason=?
                           WHERE id=?""",
-                       (datetime.now(timezone.utc).isoformat(), price, pnl, row["id"]))
+                       (datetime.now(timezone.utc).isoformat(), price, pnl, reason, row["id"]))
             closed.append({"chat_id": row["chat_id"], "symbol": row["symbol"],
                            "pnl": pnl, "pnl_pct": pnl_pct, "reason": reason})
     return closed
@@ -191,11 +197,34 @@ def manual_paper_sell(chat_id: int, mint: str) -> list[dict]:
             pnl = proceeds - float(row["invested"])
             db.execute("UPDATE accounts SET balance=balance+?, realized_pnl=realized_pnl+? WHERE chat_id=?",
                        (proceeds, pnl, chat_id))
-            db.execute("""UPDATE positions SET status='CLOSED',closed_at=?,close_price=?,realized_pnl=?
+            db.execute("""UPDATE positions
+                          SET status='CLOSED',closed_at=?,close_price=?,realized_pnl=?,close_reason='MANUAL'
                           WHERE id=?""",
                        (datetime.now(timezone.utc).isoformat(), price, pnl, row["id"]))
             sold.append({"symbol": row["symbol"], "pnl": pnl})
     return sold
+
+
+def get_trade_history(chat_id: int, limit: int = 10) -> dict[str, Any]:
+    """Return the most recent closed virtual trades and lifetime summary."""
+    with _connect() as db:
+        summary = db.execute(
+            """SELECT COUNT(*) AS total,
+                      COALESCE(SUM(realized_pnl), 0) AS realized
+               FROM positions WHERE chat_id=? AND status='CLOSED'""",
+            (chat_id,)).fetchone()
+        rows = db.execute(
+            """SELECT id, mint, symbol, name, invested, entry_price,
+                      close_price, realized_pnl, close_reason, opened_at, closed_at
+               FROM positions
+               WHERE chat_id=? AND status='CLOSED'
+               ORDER BY id DESC LIMIT ?""",
+            (chat_id, max(1, min(int(limit), 50)))).fetchall()
+    return {
+        "total": int(summary["total"]),
+        "realized": float(summary["realized"]),
+        "trades": [dict(row) for row in rows],
+    }
 
 
 def fetch_market_data(mint: str) -> dict | None:
