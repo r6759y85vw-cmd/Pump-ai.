@@ -6,7 +6,7 @@ from typing import Any
 GIGACHAT_MODEL = os.getenv("GIGACHAT_MODEL", "GigaChat").strip()
 GIGACHAT_SCOPE = os.getenv("GIGACHAT_SCOPE", "GIGACHAT_API_PERS").strip()
 TOKEN_URL = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
-CHAT_URL = "https://gigachat.devices.sberbank.ru/api/v1/chat/completions"
+CHAT_URL = "https://api.giga.chat/v1/chat/completions"
 _lock = threading.Lock()
 _cached_token = None
 _expires_at = 0.0
