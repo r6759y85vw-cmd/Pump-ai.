@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib, json, os, ssl, threading, time, urllib.error, urllib.parse, urllib.request, uuid
 from typing import Any
 
-GIGACHAT_MODEL = os.getenv("GIGACHAT_MODEL", "GigaChat").strip()
+GIGACHAT_MODEL = os.getenv("GIGACHAT_MODEL", "GigaChat-3-Ultra").strip()
 GIGACHAT_SCOPE = os.getenv("GIGACHAT_SCOPE", "GIGACHAT_API_PERS").strip()
 TOKEN_URL = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
 CHAT_URL = "https://api.giga.chat/v1/chat/completions"
