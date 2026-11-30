@@ -125,9 +125,16 @@ class RiskManagerAgent:
     name = "risk_manager"
 
     def evaluate(
-        self, snapshot: MarketSnapshot, ai_result: Mapping[str, Any]
+        self,
+        snapshot: MarketSnapshot,
+        ai_result: Mapping[str, Any],
+        holder_result: Mapping[str, Any],
     ) -> AgentDecision:
         reasons: list[str] = []
+        if holder_result.get("available") is not True:
+            reasons.append("holder report is unavailable or invalid")
+        if holder_result.get("approved") is not True:
+            reasons.append("holder analysis did not approve the candidate")
         if snapshot.price_usd <= 0:
             reasons.append("price is not positive")
         if snapshot.score < 25:
