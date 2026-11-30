@@ -440,6 +440,7 @@ async def market_recheck_worker(application: Application) -> None:
         except Exception:
             logger.exception("Repeated market analysis failed for %s", token.get("mint"))
         finally:
+            market_intelligence_agent.forget(token["mint"])
             queue.task_done()
 
 async def price_monitor(application: Application) -> None:
