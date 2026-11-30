@@ -16,6 +16,7 @@ from telegram.error import RetryAfter, TelegramError
 from telegram.ext import Application, CommandHandler, ContextTypes
 
 from ai_analyst import analyze_token_with_ai, ai_is_configured, GIGACHAT_MODEL
+from agent_team import MarketScannerAgent, PortfolioManagerAgent, RiskManagerAgent
 
 from analytics import (
     fetch_market_data, get_portfolio, get_trade_history, init_db, manual_paper_sell,
@@ -27,6 +28,9 @@ load_dotenv()
 logging.basicConfig(format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
                     level=logging.INFO)
 logger = logging.getLogger("pump-ai")
+market_scanner = MarketScannerAgent()
+risk_manager = RiskManagerAgent()
+portfolio_manager = PortfolioManagerAgent()
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 SIMULATION_MODE = os.getenv("SIMULATION_MODE", "true").lower() == "true"
 PUMPPORTAL_WS = "wss://pumpportal.fun/api/data"
@@ -123,6 +127,7 @@ async def portfolio(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if chat_id is None or not update.message:
         return
     p = get_portfolio(chat_id, float(START_BALANCE))
+    portfolio_check = portfolio_manager.summarize(p)
     lines = [
         "📊 ВИРТУАЛЬНЫЙ ПОРТФЕЛЬ",
         f"Свободно: ${p['balance']:.2f}",
@@ -133,6 +138,8 @@ async def portfolio(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         f"Открытых позиций: {p['open_count']}",
         f"Автосимуляция: {'включена' if p['paper_enabled'] else 'выключена'}",
     ]
+    if not portfolio_check.approved:
+        lines.append("⚠️ Проверка данных портфеля: " + "; ".join(portfolio_check.reasons))
     for pos in p["positions"][:10]:
         price = float(pos["current_price"])
         entry = float(pos["entry_price"])
@@ -309,12 +316,19 @@ async def analyze_queue_worker(application: Application) -> None:
                     "reasons": ["Рыночный фильтр не пройден; запрос к ИИ не отправлялся"],
                     "missing_data": [],
                 }
+            snapshot, scan_decision = market_scanner.inspect(token, analysis)
+            if snapshot is None:
+                logger.info("Candidate blocked by Market Scanner: %s", scan_decision.reasons)
+                continue
+            risk_decision = risk_manager.evaluate(snapshot, ai_result)
             analysis["ai_status"] = ai_result["status"]
-            analysis["ai_approved"] = bool(ai_result["approved"])
-            analysis["ai_decision"] = ai_result["decision"]
+            analysis["ai_approved"] = risk_decision.approved
+            analysis["ai_decision"] = "buy" if risk_decision.approved else "skip"
             analysis["ai_confidence"] = ai_result["confidence"]
             analysis["ai_risk_level"] = ai_result["risk_level"]
-            analysis["ai_reasons"] = ai_result["reasons"]
+            analysis["ai_reasons"] = list(ai_result.get("reasons", []))
+            if not risk_decision.approved:
+                analysis["ai_reasons"].extend(risk_decision.reasons[:3])
             subscribers = list(application.bot_data.get("monitor_subscribers", set()))
             for chat_id in subscribers:
                 # Trading decisions must never depend on Telegram delivery.
