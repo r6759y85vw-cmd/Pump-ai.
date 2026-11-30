@@ -27,6 +27,7 @@ class AgentTeamTests(unittest.TestCase):
             "confidence": 72,
             "risk_level": "medium",
         }
+        self.holder = {"available": True, "approved": True}
 
     def test_scanner_accepts_valid_snapshot(self):
         snapshot, decision = MarketScannerAgent().inspect(self.token, self.market)
@@ -47,14 +48,30 @@ class AgentTeamTests(unittest.TestCase):
 
     def test_risk_manager_passes_valid_candidate(self):
         snapshot, _ = MarketScannerAgent().inspect(self.token, self.market)
-        decision = RiskManagerAgent().evaluate(snapshot, self.ai)
+        decision = RiskManagerAgent().evaluate(snapshot, self.ai, self.holder)
         self.assertTrue(decision.approved)
 
     def test_risk_manager_blocks_ai_failure(self):
         snapshot, _ = MarketScannerAgent().inspect(self.token, self.market)
-        decision = RiskManagerAgent().evaluate(snapshot, dict(self.ai, status="api_error"))
+        decision = RiskManagerAgent().evaluate(snapshot, dict(self.ai, status="api_error"), self.holder)
         self.assertFalse(decision.approved)
         self.assertTrue(any("unavailable" in reason for reason in decision.reasons))
+
+    def test_risk_manager_blocks_unavailable_holder_report(self):
+        snapshot, _ = MarketScannerAgent().inspect(self.token, self.market)
+        decision = RiskManagerAgent().evaluate(
+            snapshot, self.ai, {"available": False, "approved": False}
+        )
+        self.assertFalse(decision.approved)
+        self.assertTrue(any("holder report is unavailable" in reason for reason in decision.reasons))
+
+    def test_risk_manager_blocks_holder_rejection(self):
+        snapshot, _ = MarketScannerAgent().inspect(self.token, self.market)
+        decision = RiskManagerAgent().evaluate(
+            snapshot, self.ai, {"available": True, "approved": False}
+        )
+        self.assertFalse(decision.approved)
+        self.assertTrue(any("holder analysis did not approve" in reason for reason in decision.reasons))
 
     def test_risk_manager_blocks_low_liquidity(self):
         market = dict(self.market, liquidity_usd=499)
