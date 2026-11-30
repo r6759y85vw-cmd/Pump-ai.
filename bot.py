@@ -454,12 +454,23 @@ async def market_recheck_worker(application: Application) -> None:
                 continue
 
             latest_analysis["warnings"] = list(latest_analysis.get("warnings", []))
-            if result.decision == "WATCH":
-                latest_analysis["warnings"].extend(result.reasons)
+            combined_reasons = list(dict.fromkeys(
+                list(second_result.reasons if second_result.decision == "WATCH" else ())
+                + list(result.reasons if result.decision == "WATCH" else ())
+            ))
+            if combined_reasons:
+                latest_analysis["warnings"].extend(combined_reasons)
+            intelligence_decision = (
+                "WATCH" if combined_reasons or second_result.decision == "WATCH"
+                else result.decision
+            )
             latest_analysis["market_intelligence"] = {
-                "decision": result.decision,
-                "reasons": list(result.reasons),
-                "evidence": dict(result.evidence),
+                "decision": intelligence_decision,
+                "reasons": combined_reasons or list(result.reasons),
+                "evidence": {
+                    "second_snapshot": dict(second_result.evidence),
+                    "third_snapshot": dict(result.evidence),
+                },
             }
             if second_result.decision == "WAIT" or result.decision == "WAIT":
                 logger.warning("Market Intelligence comparison unavailable or stale for %s", token["mint"])
