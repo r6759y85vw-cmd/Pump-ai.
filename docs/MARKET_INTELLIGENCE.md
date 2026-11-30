@@ -1,7 +1,7 @@
-# Market intelligence — first implementation slice
+# Market intelligence — repeated snapshot checks
 
-This branch introduces a deterministic, side-effect-free market intelligence
-component that compares two observations for the same token mint.
+The bot compares two DexScreener observations for the same mint before asking
+GigaChat to review an otherwise eligible candidate.
 
 ## Signals
 
@@ -9,31 +9,46 @@ component that compares two observations for the same token mint.
 - Price change between observations.
 - Rolling five-minute volume change.
 - Buyer/seller ratio deterioration.
-- Seller dominance using the observed buy and sell counts.
+- Seller dominance using observed buy and sell counts.
 
 ## Decisions
 
 - `WAIT`: no valid prior observation is available, or the prior observation
   is stale. A first observation is never treated as approval.
 - `WATCH`: seller pressure is elevated or buyer ratio has deteriorated.
+  The candidate may continue to GigaChat with the warnings attached.
 - `BLOCK`: liquidity has fallen by at least 10%, seller pressure coincides
   with a falling price, or price falls at least 5% while rolling volume does
   not decline.
 - `PASS`: none of the configured deterioration signals was detected.
 
-These are initial conservative heuristics, not a proven profitable strategy.
-They must be calibrated against historical and paper-trading data.
+These are initial heuristics, not a proven profitable strategy. They must be
+calibrated against historical and paper-trading data.
 
-## Integration boundary
+## Candidate flow
 
-This module is intentionally not wired into the live candidate queue yet.
-The current bot receives one market snapshot per newly discovered mint and
-deduplicates that mint; a reliable second observation requires a separate
-scheduled recheck/watchlist flow. Connecting a one-shot snapshot to this
-agent would incorrectly label candidates as `WAIT` or bypass the comparison.
+1. The new-token listener queues a mint once.
+2. The analysis worker fetches and scores the first market snapshot.
+3. Candidates passing the existing deterministic pre-filter are sent to a
+   bounded recheck queue (capacity 200).
+4. Five concurrent workers wait 12 seconds, then fetch the second snapshot.
+   If no pair is returned, the worker waits another 8 seconds and retries once.
+5. The intelligence agent compares the snapshots. A severe `BLOCK` rejects
+   the candidate; `WATCH` warnings are attached to the latest market data.
+6. GigaChat and the existing deterministic Risk Manager process the latest
+   snapshot. Virtual entries use the latest observed price and metrics.
 
-The next integration change must add bounded candidate rechecks, expiry,
-queue limits, and explicit handling for `WAIT`/ `WATCH`/ `BLOCK` before
-the risk manager can approve a virtual entry.
+If the recheck queue is full or the second snapshot cannot be obtained, the
+candidate is skipped rather than approved. Candidates below the initial
+pre-filter continue through the existing no-entry / notification path.
 
-No wallet, private key, real transaction, or paid data source is used.
+## Limits
+
+- Snapshot history is held in memory and is lost on Railway restarts.
+- This is a two-point comparison, not continuous wallet tracking or a
+  full transaction-level tape.
+- Five-minute volume and transaction counts are rolling DexScreener metrics,
+  not cumulative counters; their changes are interpreted as approximate
+  signals only.
+- No wallet, private key, real transaction, or paid data source is used.
+- This branch is not deployed to Railway and does not change `main`.
