@@ -461,8 +461,13 @@ async def market_recheck_worker(application: Application) -> None:
                 "reasons": list(result.reasons),
                 "evidence": dict(result.evidence),
             }
-            if first_result.decision == "WAIT":
-                logger.warning("Market Intelligence baseline unavailable for %s", token["mint"])
+            if second_result.decision == "WAIT" or result.decision == "WAIT":
+                logger.warning("Market Intelligence comparison unavailable or stale for %s", token["mint"])
+                for chat_id in list(application.bot_data.get("monitor_subscribers", set())):
+                    enqueue_notification(
+                        application, chat_id,
+                        "⏭️ Токен пропущен: интервалы между снимками рынка некорректны или устарели."
+                    )
                 continue
             await evaluate_candidate(application, token, latest_analysis)
         except asyncio.CancelledError:
