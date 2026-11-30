@@ -20,6 +20,7 @@ from ai_analyst import analyze_token_with_ai, ai_is_configured, GIGACHAT_MODEL
 from agent_team import MarketScannerAgent, PortfolioManagerAgent, RiskManagerAgent
 from market_intelligence import MarketIntelligenceAgent
 from holder_analysis import HolderAnalysisAgent
+from queue_management import enqueue_latest
 
 from analytics import (
     fetch_market_data, get_portfolio, get_trade_history, init_db, manual_paper_sell,
@@ -39,6 +40,8 @@ holder_analysis_agent = HolderAnalysisAgent()
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 SIMULATION_MODE = os.getenv("SIMULATION_MODE", "true").lower() == "true"
 PUMPPORTAL_WS = "wss://pumpportal.fun/api/data"
+ANALYSIS_WORKERS = max(1, min(10, int(os.getenv("ANALYSIS_WORKERS", "5"))))
+ANALYSIS_QUEUE_SIZE = max(100, min(1000, int(os.getenv("ANALYSIS_QUEUE_SIZE", "300"))))
 
 try:
     START_BALANCE = Decimal(os.getenv("START_BALANCE_USD", "100"))
@@ -584,10 +587,17 @@ async def pumpportal_listener(application: Application) -> None:
                     if len(seen) > 5000:
                         seen.clear()
                     queue = application.bot_data["analysis_queue"]
-                    try:
-                        queue.put_nowait(token)
-                    except asyncio.QueueFull:
-                        logger.warning("Analysis queue full; skipping token %s", token["mint"])
+                    dropped = enqueue_latest(queue, token)
+                    if dropped:
+                        application.bot_data["analysis_queue_dropped_total"] = (
+                            application.bot_data.get("analysis_queue_dropped_total", 0) + 1
+                        )
+                        logger.warning(
+                            "Analysis queue full; dropped oldest candidate to keep stream fresh; "
+                            "dropped_total=%s depth=%s mint=%s",
+                            application.bot_data["analysis_queue_dropped_total"],
+                            queue.qsize(), token["mint"],
+                        )
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -619,13 +629,14 @@ async def post_init(application: Application) -> None:
         BotCommand("paper_sell", "Закрыть виртуальную позицию"),
         BotCommand("help", "Список команд"),
     ])
-    application.bot_data["analysis_queue"] = asyncio.Queue(maxsize=100)
+    application.bot_data["analysis_queue"] = asyncio.Queue(maxsize=ANALYSIS_QUEUE_SIZE)
+    application.bot_data["analysis_queue_dropped_total"] = 0
     application.bot_data["recheck_queue"] = asyncio.Queue(maxsize=200)
     application.bot_data["notification_queue"] = asyncio.Queue(maxsize=1000)
     application.bot_data["seen_mints"] = set()
     application.bot_data["background_tasks"] = [
         asyncio.create_task(pumpportal_listener(application)),
-        asyncio.create_task(analyze_queue_worker(application)),
+        *[asyncio.create_task(analyze_queue_worker(application)) for _ in range(ANALYSIS_WORKERS)],
         *[asyncio.create_task(market_recheck_worker(application)) for _ in range(5)],
         asyncio.create_task(price_monitor(application)),
         asyncio.create_task(notification_worker(application)),
