@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import sqlite3
+import time
 from decimal import Decimal, InvalidOperation
 from html import escape
 
@@ -17,6 +18,7 @@ from telegram.ext import Application, CommandHandler, ContextTypes
 
 from ai_analyst import analyze_token_with_ai, ai_is_configured, GIGACHAT_MODEL
 from agent_team import MarketScannerAgent, PortfolioManagerAgent, RiskManagerAgent
+from market_intelligence import MarketIntelligenceAgent
 
 from analytics import (
     fetch_market_data, get_portfolio, get_trade_history, init_db, manual_paper_sell,
@@ -31,6 +33,7 @@ logger = logging.getLogger("pump-ai")
 market_scanner = MarketScannerAgent()
 risk_manager = RiskManagerAgent()
 portfolio_manager = PortfolioManagerAgent()
+market_intelligence_agent = MarketIntelligenceAgent(max_gap_seconds=90)
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 SIMULATION_MODE = os.getenv("SIMULATION_MODE", "true").lower() == "true"
 PUMPPORTAL_WS = "wss://pumpportal.fun/api/data"
@@ -281,6 +284,12 @@ def format_analysis(token: dict, analysis: dict) -> str:
     if analysis.get("price_usd"):
         lines.append(f"Цена: ${analysis['price_usd']:.10f}")
     lines.append("Риски: " + "; ".join(analysis["warnings"]))
+    if analysis.get("market_intelligence"):
+        intelligence = analysis["market_intelligence"]
+        lines.append(
+            "📈 Повторная проверка: " + str(intelligence["decision"])
+            + " | " + "; ".join(intelligence.get("reasons", []))
+        )
     if analysis.get("ai_status") == "ok":
         lines.append("🤖 ИИ: " + str(analysis["ai_decision"]).upper() + " | уверенность " + str(analysis["ai_confidence"]) + "% | риск " + str(analysis["ai_risk_level"]))
         lines.append("Мнение ИИ: " + "; ".join(analysis.get("ai_reasons", [])))
@@ -292,65 +301,144 @@ def format_analysis(token: dict, analysis: dict) -> str:
     lines.append("Оценка не является гарантией роста или проверкой безопасности контракта.")
     return "\n".join(lines)
 
+async def evaluate_candidate(application: Application, token: dict, analysis: dict) -> None:
+    """Run AI/risk gates and notify subscribers using the latest approved snapshot."""
+    if analysis["score"] >= 25 and analysis.get("price_usd"):
+        ai_result = await asyncio.to_thread(analyze_token_with_ai, token, analysis)
+    else:
+        ai_result = {
+            "status": "prefilter_block", "approved": False, "decision": "skip",
+            "confidence": 0, "risk_level": "unknown",
+            "reasons": ["Рыночный фильтр не пройден; запрос к ИИ не отправлялся"],
+            "missing_data": [],
+        }
+    snapshot, scan_decision = market_scanner.inspect(token, analysis)
+    if snapshot is None:
+        logger.info("Candidate blocked by Market Scanner: %s", scan_decision.reasons)
+        return
+    risk_decision = risk_manager.evaluate(snapshot, ai_result)
+    analysis["ai_status"] = ai_result["status"]
+    analysis["ai_approved"] = risk_decision.approved
+    analysis["ai_decision"] = "buy" if risk_decision.approved else "skip"
+    analysis["ai_confidence"] = ai_result["confidence"]
+    analysis["ai_risk_level"] = ai_result["risk_level"]
+    analysis["ai_reasons"] = list(ai_result.get("reasons", []))
+    if not risk_decision.approved:
+        analysis["ai_reasons"].extend(risk_decision.reasons[:3])
+    subscribers = list(application.bot_data.get("monitor_subscribers", set()))
+    for chat_id in subscribers:
+        # Trading decisions must never depend on Telegram delivery.
+        entry = open_paper_position(chat_id, float(START_BALANCE), token, analysis)
+        reason = None
+        if not entry:
+            reason = paper_entry_skip_reason(
+                chat_id, float(START_BALANCE), token, analysis)
+        enqueue_notification(application, chat_id, format_analysis(token, analysis))
+        if entry:
+            enqueue_notification(
+                application, chat_id,
+                entry + "\nАвтоматическая виртуальная сделка; реальной транзакции нет.",
+            )
+        elif reason:
+            enqueue_notification(
+                application, chat_id, "⏭️ Виртуальный вход пропущен: " + reason
+            )
+
+
 async def analyze_queue_worker(application: Application) -> None:
+    """Fetch the first snapshot and hand eligible candidates to delayed rechecks."""
     queue = application.bot_data["analysis_queue"]
+    recheck_queue = application.bot_data["recheck_queue"]
     while True:
         token = await queue.get()
         try:
             await asyncio.sleep(5)
             pair = await asyncio.to_thread(fetch_market_data, token["mint"])
             if not pair:
-                await asyncio.sleep(25)
+                await asyncio.sleep(10)
                 pair = await asyncio.to_thread(fetch_market_data, token["mint"])
             if not pair:
                 continue
             analysis = score_market_data(pair)
-            # Ask the model only after the deterministic market pre-filter.
-            # AI is advisory; hard-coded score/price gates remain authoritative.
             if analysis["score"] >= 25 and analysis.get("price_usd"):
-                ai_result = await asyncio.to_thread(analyze_token_with_ai, token, analysis)
+                try:
+                    recheck_queue.put_nowait((token, analysis, time.time()))
+                    logger.info("Candidate queued for second market snapshot: %s", token["mint"])
+                except asyncio.QueueFull:
+                    logger.warning("Recheck queue full; candidate skipped: %s", token["mint"])
+                    for chat_id in list(application.bot_data.get("monitor_subscribers", set())):
+                        enqueue_notification(
+                            application, chat_id,
+                            "⏭️ Токен пропущен: очередь повторной проверки переполнена."
+                        )
             else:
-                ai_result = {
-                    "status": "prefilter_block", "approved": False, "decision": "skip",
-                    "confidence": 0, "risk_level": "unknown",
-                    "reasons": ["Рыночный фильтр не пройден; запрос к ИИ не отправлялся"],
-                    "missing_data": [],
-                }
-            snapshot, scan_decision = market_scanner.inspect(token, analysis)
-            if snapshot is None:
-                logger.info("Candidate blocked by Market Scanner: %s", scan_decision.reasons)
-                continue
-            risk_decision = risk_manager.evaluate(snapshot, ai_result)
-            analysis["ai_status"] = ai_result["status"]
-            analysis["ai_approved"] = risk_decision.approved
-            analysis["ai_decision"] = "buy" if risk_decision.approved else "skip"
-            analysis["ai_confidence"] = ai_result["confidence"]
-            analysis["ai_risk_level"] = ai_result["risk_level"]
-            analysis["ai_reasons"] = list(ai_result.get("reasons", []))
-            if not risk_decision.approved:
-                analysis["ai_reasons"].extend(risk_decision.reasons[:3])
-            subscribers = list(application.bot_data.get("monitor_subscribers", set()))
-            for chat_id in subscribers:
-                # Trading decisions must never depend on Telegram delivery.
-                entry = open_paper_position(chat_id, float(START_BALANCE), token, analysis)
-                reason = None
-                if not entry:
-                    reason = paper_entry_skip_reason(
-                        chat_id, float(START_BALANCE), token, analysis)
-                enqueue_notification(application, chat_id, format_analysis(token, analysis))
-                if entry:
-                    enqueue_notification(
-                        application, chat_id,
-                        entry + "\nАвтоматическая виртуальная сделка; реальной транзакции нет.",
-                    )
-                elif reason:
-                    enqueue_notification(
-                        application, chat_id, "⏭️ Виртуальный вход пропущен: " + reason
-                    )
+                await evaluate_candidate(application, token, analysis)
         except asyncio.CancelledError:
             raise
         except Exception:
             logger.exception("Token analysis failed")
+        finally:
+            queue.task_done()
+
+
+async def market_recheck_worker(application: Application) -> None:
+    """Take a second market snapshot without blocking the new-token scanner."""
+    queue = application.bot_data["recheck_queue"]
+    while True:
+        token, first_analysis, first_observed_at = await queue.get()
+        try:
+            # Give the market time to evolve; multiple workers keep scanning flowing.
+            await asyncio.sleep(12)
+            pair = await asyncio.to_thread(fetch_market_data, token["mint"])
+            if not pair:
+                await asyncio.sleep(8)
+                pair = await asyncio.to_thread(fetch_market_data, token["mint"])
+            if not pair:
+                logger.info("Second market snapshot unavailable; candidate skipped: %s", token["mint"])
+                for chat_id in list(application.bot_data.get("monitor_subscribers", set())):
+                    enqueue_notification(
+                        application, chat_id,
+                        "⏭️ Токен пропущен: не удалось получить повторные рыночные данные."
+                    )
+                continue
+
+            latest_analysis = score_market_data(pair)
+            first_result = market_intelligence_agent.observe(
+                token["mint"], first_analysis, first_observed_at
+            )
+            result = market_intelligence_agent.observe(
+                token["mint"], latest_analysis, time.time()
+            )
+            if result.should_block:
+                logger.info(
+                    "Market Intelligence blocked %s: %s",
+                    token["mint"], result.reasons,
+                )
+                for chat_id in list(application.bot_data.get("monitor_subscribers", set())):
+                    enqueue_notification(
+                        application, chat_id,
+                        "⛔ Повторная проверка отклонила токен "
+                        + str(token.get("symbol", "?")) + ": "
+                        + "; ".join(result.reasons)
+                    )
+                continue
+
+            latest_analysis["warnings"] = list(latest_analysis.get("warnings", []))
+            if result.decision == "WATCH":
+                latest_analysis["warnings"].extend(result.reasons)
+            latest_analysis["market_intelligence"] = {
+                "decision": result.decision,
+                "reasons": list(result.reasons),
+                "evidence": dict(result.evidence),
+            }
+            if first_result.decision == "WAIT":
+                logger.warning("Market Intelligence baseline unavailable for %s", token["mint"])
+                continue
+            await evaluate_candidate(application, token, latest_analysis)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Repeated market analysis failed for %s", token.get("mint"))
         finally:
             queue.task_done()
 
@@ -445,11 +533,13 @@ async def post_init(application: Application) -> None:
         BotCommand("help", "Список команд"),
     ])
     application.bot_data["analysis_queue"] = asyncio.Queue(maxsize=100)
+    application.bot_data["recheck_queue"] = asyncio.Queue(maxsize=200)
     application.bot_data["notification_queue"] = asyncio.Queue(maxsize=1000)
     application.bot_data["seen_mints"] = set()
     application.bot_data["background_tasks"] = [
         asyncio.create_task(pumpportal_listener(application)),
         asyncio.create_task(analyze_queue_worker(application)),
+        *[asyncio.create_task(market_recheck_worker(application)) for _ in range(5)],
         asyncio.create_task(price_monitor(application)),
         asyncio.create_task(notification_worker(application)),
     ]
