@@ -19,6 +19,7 @@ from telegram.ext import Application, CommandHandler, ContextTypes
 from ai_analyst import analyze_token_with_ai, ai_is_configured, GIGACHAT_MODEL
 from agent_team import MarketScannerAgent, PortfolioManagerAgent, RiskManagerAgent
 from market_intelligence import MarketIntelligenceAgent
+from holder_analysis import HolderAnalysisAgent
 
 from analytics import (
     fetch_market_data, get_portfolio, get_trade_history, init_db, manual_paper_sell,
@@ -34,6 +35,7 @@ market_scanner = MarketScannerAgent()
 risk_manager = RiskManagerAgent()
 portfolio_manager = PortfolioManagerAgent()
 market_intelligence_agent = MarketIntelligenceAgent(max_gap_seconds=90)
+holder_analysis_agent = HolderAnalysisAgent()
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 SIMULATION_MODE = os.getenv("SIMULATION_MODE", "true").lower() == "true"
 PUMPPORTAL_WS = "wss://pumpportal.fun/api/data"
@@ -122,7 +124,7 @@ async def ai_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             f"Модель: {GIGACHAT_MODEL}\n"
             f"Режим: {'анализ включён' if configured else 'входы заблокированы до настройки ключа'}\n"
             "GigaChat оценивает только доступные рыночные данные DexScreener. "
-            "Проверка dev-кошельков, bundle-групп и holder distribution пока не подключена."
+            "Проверка держателей: RugCheck report; вход блокируется, если отчёт недоступен или выявлены критические риски. Связанные кошельки оцениваются только по сигналам RugCheck."
         )
 
 async def portfolio(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -302,7 +304,34 @@ def format_analysis(token: dict, analysis: dict) -> str:
     return "\n".join(lines)
 
 async def evaluate_candidate(application: Application, token: dict, analysis: dict) -> None:
-    """Run AI/risk gates and notify subscribers using the latest approved snapshot."""
+    """Require a valid holder report before AI review or any virtual entry."""
+    subscribers = list(application.bot_data.get("monitor_subscribers", set()))
+    holder_result = await asyncio.to_thread(
+        holder_analysis_agent.fetch_and_analyze, token["mint"]
+    )
+    analysis["holder_analysis"] = {
+        "decision": holder_result.decision,
+        "reasons": list(holder_result.reasons),
+        "evidence": dict(holder_result.evidence),
+    }
+    if not holder_result.approved:
+        analysis["warnings"] = list(analysis.get("warnings", []))
+        analysis["warnings"].extend(holder_result.reasons)
+        logger.info("Holder Analysis blocked %s: %s", token["mint"], holder_result.reasons)
+        for chat_id in subscribers:
+            enqueue_notification(
+                application, chat_id,
+                "⏭️ Виртуальный вход пропущен: проверка держателей — "
+                + "; ".join(holder_result.reasons[:3]),
+            )
+        return
+
+    analysis["warnings"] = list(analysis.get("warnings", []))
+    analysis["warnings"].append(
+        "Holder check passed: creator "
+        + str(holder_result.evidence.get("creator_pct", "n/a")) + "%; top-10 "
+        + str(holder_result.evidence.get("top10_wallets_pct", "n/a")) + "%"
+    )
     if analysis["score"] >= 25 and analysis.get("price_usd"):
         ai_result = await asyncio.to_thread(analyze_token_with_ai, token, analysis)
     else:
@@ -325,9 +354,7 @@ async def evaluate_candidate(application: Application, token: dict, analysis: di
     analysis["ai_reasons"] = list(ai_result.get("reasons", []))
     if not risk_decision.approved:
         analysis["ai_reasons"].extend(risk_decision.reasons[:3])
-    subscribers = list(application.bot_data.get("monitor_subscribers", set()))
     for chat_id in subscribers:
-        # Trading decisions must never depend on Telegram delivery.
         entry = open_paper_position(chat_id, float(START_BALANCE), token, analysis)
         reason = None
         if not entry:
