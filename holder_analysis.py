@@ -88,9 +88,7 @@ def analyze_holder_report(mint: str, report: Mapping[str, Any]) -> HolderRiskRes
                 continue
             owner = holder.get("owner")
             if not isinstance(owner, str) or not owner:
-                owner = holder.get("address")
-            if not isinstance(owner, str) or not owner:
-                continue
+                raise ValueError("top holder owner wallet is missing")
             pct = _finite_number(holder.get("pct"), "topHolders.pct")
             if pct > 100:
                 raise ValueError("holder percentage exceeds 100")
@@ -98,7 +96,7 @@ def analyze_holder_report(mint: str, report: Mapping[str, Any]) -> HolderRiskRes
             if holder.get("insider") is True:
                 insider_percent += pct
             if owner not in special and holder.get("address") not in special:
-                owner_percent[owner] = max(owner_percent.get(owner, 0.0), pct)
+                owner_percent[owner] = owner_percent.get(owner, 0.0) + pct
 
         if parsed_holders == 0:
             raise ValueError("no valid holder owners were returned")
