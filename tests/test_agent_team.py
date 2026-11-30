@@ -76,7 +76,7 @@ class AgentTeamTests(unittest.TestCase):
     def test_risk_manager_blocks_low_liquidity(self):
         market = dict(self.market, liquidity_usd=499)
         snapshot, _ = MarketScannerAgent().inspect(self.token, market)
-        decision = RiskManagerAgent().evaluate(snapshot, self.ai)
+        decision = RiskManagerAgent().evaluate(snapshot, self.ai, self.holder)
         self.assertFalse(decision.approved)
 
     def test_portfolio_manager_validates_snapshot(self):
