@@ -14,10 +14,10 @@ Telegram bot for Pump.fun token monitoring, market-data screening, and **virtual
 - Free PumpPortal `subscribeNewToken` WebSocket stream.
 - DexScreener public market data for Solana token pools.
 - Transparent 0–100 activity score using liquidity, 5-minute volume, transaction count, buy/sell ratio, and short-term price change.
-- GigaChat API risk opinion for candidates passing the deterministic pre-filter; virtual entries require AI approval with confidence >=70 and low/medium risk. AI/API failures block entries.
+- GigaChat risk opinion for candidates passing the pre-filter; virtual entries require AI approval with confidence >=55 and low/medium risk. Critical risks and clear selling pressure remain rejection reasons. AI/API failures block entries.
 - AI is limited to supplied DexScreener data. Developer wallets, bundle groups, holder distribution, mint/freeze authority, and social checks are not yet integrated.
 - Warnings when liquidity or activity is low; holder distribution and contract risks are explicitly marked as unchecked.
-- Optional automatic paper entries, with a $2 virtual stake, maximum 10 open positions, a virtual 1% fee, -20% stop-loss, and +40% take-profit.
+- Optional automatic paper entries sized from $1–$10 by AI confidence, maximum 10 open positions, virtual 1% fee, $500 minimum liquidity, and activity score threshold 25/100. Exit plan: protect after +3% (close remaining if price falls to +1%), sell 50% at +5%, sell the remainder at +7%, and hard stop-loss at -10%. Open positions are price-checked about every 15 seconds.
 - SQLite paper portfolio and trade history.
 - Starting virtual balance: $20 per Telegram chat (configurable).
 
