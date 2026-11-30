@@ -65,7 +65,7 @@ class HolderAnalysisTests(unittest.TestCase):
         ]
         result = analyze_holder_report(
             "mint-123",
-            make_report(topHolders=holders, knownAccounts={"PoolAuthority111111111111111111": {"name": "Pool"}}),
+            make_report(topHolders=holders, knownAccounts={"PoolAuthority111111111111111111111111111111": {"name": "Pool"}}),
         )
         self.assertTrue(result.approved)
         self.assertEqual(result.evidence["top10_wallets_pct"], 18)
