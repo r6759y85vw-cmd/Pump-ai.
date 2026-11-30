@@ -12,7 +12,7 @@ from html import escape
 import websockets
 from dotenv import load_dotenv
 from telegram import BotCommand, Update
-from telegram.error import TelegramError
+from telegram.error import RetryAfter, TelegramError
 from telegram.ext import Application, CommandHandler, ContextTypes
 
 from ai_analyst import analyze_token_with_ai, ai_is_configured, GIGACHAT_MODEL
@@ -209,6 +209,55 @@ async def paper_sell(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         total = sum(x["pnl"] for x in sold)
         await update.message.reply_text(f"Виртуальная позиция закрыта. P/L: ${total:+.2f}")
 
+def enqueue_notification(application: Application, chat_id: int, text: str) -> None:
+    """Queue a notification without blocking analysis or paper trading."""
+    queue = application.bot_data.get("notification_queue")
+    if queue is None:
+        logger.error("Notification queue is not initialized; dropping message")
+        return
+    try:
+        queue.put_nowait((chat_id, text))
+    except asyncio.QueueFull:
+        logger.warning("Notification queue full; dropping message for chat %s", chat_id)
+
+
+async def notification_worker(application: Application) -> None:
+    """Send background notifications serially and respect Telegram flood limits."""
+    queue = application.bot_data["notification_queue"]
+    loop = asyncio.get_running_loop()
+    last_sent = 0.0
+    while True:
+        chat_id, message = await queue.get()
+        try:
+            while True:
+                delay = 1.1 - (loop.time() - last_sent)
+                if delay > 0:
+                    await asyncio.sleep(delay)
+                try:
+                    await application.bot.send_message(chat_id, message)
+                    last_sent = loop.time()
+                    break
+                except RetryAfter as exc:
+                    retry_seconds = exc.retry_after
+                    if hasattr(retry_seconds, "total_seconds"):
+                        retry_seconds = retry_seconds.total_seconds()
+                    retry_seconds = max(1.0, float(retry_seconds))
+                    logger.warning(
+                        "Telegram rate limit for chat %s; retrying in %.1f seconds",
+                        chat_id, retry_seconds,
+                    )
+                    await asyncio.sleep(retry_seconds + 1)
+                except TelegramError:
+                    logger.exception("Could not send queued notification to chat %s", chat_id)
+                    break
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Notification worker failed for chat %s", chat_id)
+        finally:
+            queue.task_done()
+
+
 def format_analysis(token: dict, analysis: dict) -> str:
     score = analysis["score"]
     label = "высокий" if score >= 75 else "средний" if score >= 50 else "низкий"
@@ -268,20 +317,22 @@ async def analyze_queue_worker(application: Application) -> None:
             analysis["ai_reasons"] = ai_result["reasons"]
             subscribers = list(application.bot_data.get("monitor_subscribers", set()))
             for chat_id in subscribers:
-                try:
-                    await application.bot.send_message(chat_id, format_analysis(token, analysis))
-                    entry = open_paper_position(chat_id, float(START_BALANCE), token, analysis)
-                    if entry:
-                        await application.bot.send_message(
-                            chat_id, entry + "\nАвтоматическая виртуальная сделка; реальной транзакции нет.")
-                    else:
-                        reason = paper_entry_skip_reason(
-                            chat_id, float(START_BALANCE), token, analysis)
-                        if reason:
-                            await application.bot.send_message(
-                                chat_id, "⏭️ Виртуальный вход пропущен: " + reason)
-                except TelegramError:
-                    logger.exception("Could not send analysis to chat %s", chat_id)
+                # Trading decisions must never depend on Telegram delivery.
+                entry = open_paper_position(chat_id, float(START_BALANCE), token, analysis)
+                reason = None
+                if not entry:
+                    reason = paper_entry_skip_reason(
+                        chat_id, float(START_BALANCE), token, analysis)
+                enqueue_notification(application, chat_id, format_analysis(token, analysis))
+                if entry:
+                    enqueue_notification(
+                        application, chat_id,
+                        entry + "\nАвтоматическая виртуальная сделка; реальной транзакции нет.",
+                    )
+                elif reason:
+                    enqueue_notification(
+                        application, chat_id, "⏭️ Виртуальный вход пропущен: " + reason
+                    )
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -304,14 +355,13 @@ async def price_monitor(application: Application) -> None:
                     continue
                 price = float(pair.get("priceUsd") or 0)
                 for closed in update_position_price(mint, price):
-                    try:
-                        await application.bot.send_message(
-                            closed["chat_id"],
-                            f"{'💰 Частичная фиксация' if closed.get('action') == 'partial' else '📉 Виртуальная позиция закрыта'}: "
-                            f"{closed['symbol']} — {closed['reason']}\n"
-                            f"Результат операции: ${closed['pnl']:+.2f} | изменение цены: {closed['pnl_pct']:+.1f}%.")
-                    except TelegramError:
-                        logger.exception("Could not send paper close alert")
+                    enqueue_notification(
+                        application,
+                        closed["chat_id"],
+                        f"{'💰 Частичная фиксация' if closed.get('action') == 'partial' else '📉 Виртуальная позиция закрыта'}: "
+                        f"{closed['symbol']} — {closed['reason']}\n"
+                        f"Результат операции: ${closed['pnl']:+.2f} | изменение цены: {closed['pnl_pct']:+.1f}%.",
+                    )
                 await asyncio.sleep(1)
         except asyncio.CancelledError:
             raise
@@ -381,11 +431,13 @@ async def post_init(application: Application) -> None:
         BotCommand("help", "Список команд"),
     ])
     application.bot_data["analysis_queue"] = asyncio.Queue(maxsize=100)
+    application.bot_data["notification_queue"] = asyncio.Queue(maxsize=1000)
     application.bot_data["seen_mints"] = set()
     application.bot_data["background_tasks"] = [
         asyncio.create_task(pumpportal_listener(application)),
         asyncio.create_task(analyze_queue_worker(application)),
         asyncio.create_task(price_monitor(application)),
+        asyncio.create_task(notification_worker(application)),
     ]
 
 async def post_shutdown(application: Application) -> None:
