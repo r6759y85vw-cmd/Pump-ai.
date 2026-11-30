@@ -406,14 +406,44 @@ async def market_recheck_worker(application: Application) -> None:
             first_result = market_intelligence_agent.observe(
                 token["mint"], first_analysis, first_observed_at
             )
+            second_result = market_intelligence_agent.observe(
+                token["mint"], latest_analysis, time.time()
+            )
+            if second_result.should_block:
+                logger.info(
+                    "Market Intelligence blocked %s: %s",
+                    token["mint"], second_result.reasons,
+                )
+                for chat_id in list(application.bot_data.get("monitor_subscribers", set())):
+                    enqueue_notification(
+                        application, chat_id,
+                        "⛔ Повторная проверка отклонила токен "
+                        + str(token.get("symbol", "?")) + ": "
+                        + "; ".join(second_result.reasons)
+                    )
+                continue
+
+            # Three observations are needed to estimate activity acceleration.
+            await asyncio.sleep(12)
+            third_pair = await asyncio.to_thread(fetch_market_data, token["mint"])
+            if not third_pair:
+                await asyncio.sleep(8)
+                third_pair = await asyncio.to_thread(fetch_market_data, token["mint"])
+            if not third_pair:
+                logger.info("Third market snapshot unavailable; candidate skipped: %s", token["mint"])
+                for chat_id in list(application.bot_data.get("monitor_subscribers", set())):
+                    enqueue_notification(
+                        application, chat_id,
+                        "⏭️ Токен пропущен: не удалось получить третий снимок рынка."
+                    )
+                continue
+
+            latest_analysis = score_market_data(third_pair)
             result = market_intelligence_agent.observe(
                 token["mint"], latest_analysis, time.time()
             )
             if result.should_block:
-                logger.info(
-                    "Market Intelligence blocked %s: %s",
-                    token["mint"], result.reasons,
-                )
+                logger.info("Market Intelligence blocked %s: %s", token["mint"], result.reasons)
                 for chat_id in list(application.bot_data.get("monitor_subscribers", set())):
                     enqueue_notification(
                         application, chat_id,
