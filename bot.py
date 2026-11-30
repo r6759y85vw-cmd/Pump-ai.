@@ -251,7 +251,7 @@ async def analyze_queue_worker(application: Application) -> None:
             analysis = score_market_data(pair)
             # Ask the model only after the deterministic market pre-filter.
             # AI is advisory; hard-coded score/price gates remain authoritative.
-            if analysis["score"] >= 40 and analysis.get("price_usd"):
+            if analysis["score"] >= 25 and analysis.get("price_usd"):
                 ai_result = await asyncio.to_thread(analyze_token_with_ai, token, analysis)
             else:
                 ai_result = {
@@ -307,8 +307,9 @@ async def price_monitor(application: Application) -> None:
                     try:
                         await application.bot.send_message(
                             closed["chat_id"],
-                            f"📉 Виртуальная позиция {closed['symbol']} закрыта: {closed['reason']}\n"
-                            f"P/L: ${closed['pnl']:+.2f} ({closed['pnl_pct']:+.1f}%).")
+                            f"{'💰 Частичная фиксация' if closed.get('action') == 'partial' else '📉 Виртуальная позиция закрыта'}: "
+                            f"{closed['symbol']} — {closed['reason']}\n"
+                            f"Результат операции: ${closed['pnl']:+.2f} | изменение цены: {closed['pnl_pct']:+.1f}%.")
                     except TelegramError:
                         logger.exception("Could not send paper close alert")
                 await asyncio.sleep(1)
@@ -316,7 +317,8 @@ async def price_monitor(application: Application) -> None:
             raise
         except Exception:
             logger.exception("Paper price monitor failed")
-        await asyncio.sleep(60)
+        # Faster paper-exit checks; still rate-limited per distinct open mint above.
+        await asyncio.sleep(15)
 
 async def pumpportal_listener(application: Application) -> None:
     while True:
