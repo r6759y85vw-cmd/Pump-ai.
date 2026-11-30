@@ -13,11 +13,14 @@ MAX_POSITION_USD = 10.0
 MAX_OPEN_POSITIONS = 10
 # Softer paper-entry thresholds for the overnight observation run.
 # TEMPORARY TEST MODE: disable token-quality filters; restore after validation.
-ENTRY_SCORE = 40
-MIN_LIQUIDITY_USD = 0.0
+ENTRY_SCORE = 25
+MIN_LIQUIDITY_USD = 500.0
 MIN_VOLUME_5M_USD = 0.0
-STOP_LOSS_PCT = -20.0
-TAKE_PROFIT_PCT = 40.0
+STOP_LOSS_PCT = -10.0
+PROFIT_PROTECT_TRIGGER_PCT = 3.0
+PROFIT_PROTECT_FLOOR_PCT = 1.0
+PARTIAL_TAKE_PROFIT_PCT = 5.0
+FINAL_TAKE_PROFIT_PCT = 7.0
 SIMULATED_FEE_PCT = 0.01
 
 
@@ -43,12 +46,21 @@ def init_db(start_balance: float) -> None:
             current_price REAL NOT NULL, score INTEGER NOT NULL,
             status TEXT NOT NULL DEFAULT 'OPEN', opened_at TEXT NOT NULL,
             closed_at TEXT, close_price REAL, realized_pnl REAL,
-            close_reason TEXT
+            close_reason TEXT,
+            peak_price REAL NOT NULL DEFAULT 0,
+            tp5_done INTEGER NOT NULL DEFAULT 0,
+            profit_protected INTEGER NOT NULL DEFAULT 0
         )""")
         # Migrate databases created by earlier bot versions.
         columns = {row["name"] for row in db.execute("PRAGMA table_info(positions)")}
         if "close_reason" not in columns:
             db.execute("ALTER TABLE positions ADD COLUMN close_reason TEXT")
+        for column, definition in (("peak_price", "REAL NOT NULL DEFAULT 0"),
+                                   ("tp5_done", "INTEGER NOT NULL DEFAULT 0"),
+                                   ("profit_protected", "INTEGER NOT NULL DEFAULT 0")):
+            if column not in columns:
+                db.execute(f"ALTER TABLE positions ADD COLUMN {column} {definition}")
+        db.execute("UPDATE positions SET peak_price=entry_price WHERE peak_price=0")
 
 
 def ensure_account(chat_id: int, start_balance: float) -> sqlite3.Row:
@@ -93,10 +105,10 @@ def get_portfolio(chat_id: int, start_balance: float) -> dict[str, Any]:
 
 
 def _position_size_usd(confidence: int, balance: float) -> float:
-    """Scale virtual stake linearly from $1 at 70% confidence to $10 at 100%."""
-    confidence = max(70, min(100, int(confidence)))
-    target = MIN_POSITION_USD + (confidence - 70) * (
-        (MAX_POSITION_USD - MIN_POSITION_USD) / 30.0
+    """Scale virtual stake from $1 at 55% confidence to $10 at 100%."""
+    confidence = max(55, min(100, int(confidence)))
+    target = MIN_POSITION_USD + (confidence - 55) * (
+        (MAX_POSITION_USD - MIN_POSITION_USD) / 45.0
     )
     return round(min(target, max(0.0, float(balance))), 2)
 
@@ -110,7 +122,7 @@ def paper_entry_skip_reason(chat_id: int, start_balance: float, token: dict,
     if analysis["score"] < ENTRY_SCORE:
         return "рейтинг " + str(analysis["score"]) + "/100 ниже порога " + str(ENTRY_SCORE)
     if analysis["liquidity_usd"] < MIN_LIQUIDITY_USD:
-        return "ликвидность ниже минимума $" + format(MIN_LIQUIDITY_USD, ",.0f")
+        return "ликвидность ниже защитного минимума $" + format(MIN_LIQUIDITY_USD, ",.0f")
     if analysis["volume_5m_usd"] < MIN_VOLUME_5M_USD:
         return "объём за 5 минут ниже минимума $" + format(MIN_VOLUME_5M_USD, ",.0f")
     price = analysis.get("price_usd")
@@ -177,30 +189,73 @@ def open_paper_position(chat_id: int, start_balance: float, token: dict,
 
 
 def update_position_price(mint: str, price: float) -> list[dict]:
+    """Apply virtual stop-loss, profit protection, staged take-profit and full exit."""
     if price <= 0:
         return []
-    closed = []
+    events = []
     with _connect() as db:
-        rows = db.execute("SELECT * FROM positions WHERE mint=? AND status='OPEN'", (mint,)).fetchall()
+        rows = db.execute(
+            "SELECT * FROM positions WHERE mint=? AND status='OPEN'", (mint,)
+        ).fetchall()
         for row in rows:
-            db.execute("UPDATE positions SET current_price=? WHERE id=?", (price, row["id"]))
-            pnl_pct = (price / float(row["entry_price"]) - 1) * 100
-            reason = "STOP-LOSS" if pnl_pct <= STOP_LOSS_PCT else (
-                "TAKE-PROFIT" if pnl_pct >= TAKE_PROFIT_PCT else None)
-            if not reason:
+            entry = float(row["entry_price"])
+            if entry <= 0:
                 continue
-            proceeds = float(row["qty"]) * price * (1 - SIMULATED_FEE_PCT)
-            pnl = proceeds - float(row["invested"])
-            db.execute("UPDATE accounts SET balance=balance+?, realized_pnl=realized_pnl+? WHERE chat_id=?",
-                       (proceeds, pnl, row["chat_id"]))
-            db.execute("""UPDATE positions
-                          SET status='CLOSED',closed_at=?,close_price=?,realized_pnl=?,close_reason=?
-                          WHERE id=?""",
-                       (datetime.now(timezone.utc).isoformat(), price, pnl, reason, row["id"]))
-            closed.append({"chat_id": row["chat_id"], "symbol": row["symbol"],
-                           "pnl": pnl, "pnl_pct": pnl_pct, "reason": reason})
-    return closed
+            peak = max(float(row["peak_price"] or entry), price)
+            pnl_pct = (price / entry - 1) * 100
+            protected = bool(row["profit_protected"]) or pnl_pct >= PROFIT_PROTECT_TRIGGER_PCT
+            tp5_done = bool(row["tp5_done"])
+            db.execute(
+                "UPDATE positions SET current_price=?,peak_price=?,profit_protected=? WHERE id=?",
+                (price, peak, int(protected), row["id"])
+            )
 
+            reason = None
+            if pnl_pct >= FINAL_TAKE_PROFIT_PCT:
+                reason = "TAKE-PROFIT +7%"
+            elif pnl_pct <= STOP_LOSS_PCT:
+                reason = "STOP-LOSS -10%"
+            elif protected and pnl_pct <= PROFIT_PROTECT_FLOOR_PCT:
+                reason = "PROFIT-PROTECT +1%"
+
+            if reason:
+                qty = float(row["qty"])
+                invested = float(row["invested"])
+                proceeds = qty * price * (1 - SIMULATED_FEE_PCT)
+                pnl = proceeds - invested
+                db.execute(
+                    "UPDATE accounts SET balance=balance+?,realized_pnl=realized_pnl+? WHERE chat_id=?",
+                    (proceeds, pnl, row["chat_id"])
+                )
+                db.execute(
+                    """UPDATE positions SET status='CLOSED',closed_at=?,close_price=?,
+                       realized_pnl=?,close_reason=? WHERE id=?""",
+                    (datetime.now(timezone.utc).isoformat(), price, pnl, reason, row["id"])
+                )
+                events.append({"chat_id": row["chat_id"], "symbol": row["symbol"],
+                               "pnl": pnl, "pnl_pct": pnl_pct, "reason": reason,
+                               "action": "closed"})
+                continue
+
+            if pnl_pct >= PARTIAL_TAKE_PROFIT_PCT and not tp5_done:
+                half_qty = float(row["qty"]) * 0.5
+                half_invested = float(row["invested"]) * 0.5
+                proceeds = half_qty * price * (1 - SIMULATED_FEE_PCT)
+                pnl = proceeds - half_invested
+                db.execute(
+                    "UPDATE accounts SET balance=balance+?,realized_pnl=realized_pnl+? WHERE chat_id=?",
+                    (proceeds, pnl, row["chat_id"])
+                )
+                db.execute(
+                    """UPDATE positions SET qty=qty-?,invested=invested-?,tp5_done=1,
+                       profit_protected=1 WHERE id=?""",
+                    (half_qty, half_invested, row["id"])
+                )
+                events.append({"chat_id": row["chat_id"], "symbol": row["symbol"],
+                               "pnl": pnl, "pnl_pct": pnl_pct,
+                               "reason": "PARTIAL TAKE-PROFIT +5% (50%)",
+                               "action": "partial"})
+    return events
 
 def manual_paper_sell(chat_id: int, mint: str) -> list[dict]:
     sold = []
