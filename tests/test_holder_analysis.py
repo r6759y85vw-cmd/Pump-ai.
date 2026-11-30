@@ -100,6 +100,12 @@ class HolderAnalysisTests(unittest.TestCase):
         self.assertFalse(result.available)
         self.assertFalse(result.approved)
 
+    def test_missing_owner_wallet_fails_closed(self):
+        holders = [{"address": "TokenAccount111111111111111111111111", "pct": 4}]
+        result = analyze_holder_report("mint-123", make_report(topHolders=holders))
+        self.assertFalse(result.available)
+        self.assertFalse(result.approved)
+
 
 if ( __name__ == "__main__" ):
     unittest.main()
