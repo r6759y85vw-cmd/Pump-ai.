@@ -354,7 +354,11 @@ async def evaluate_candidate(application: Application, token: dict, analysis: di
     if snapshot is None:
         logger.info("Candidate blocked by Market Scanner: %s", scan_decision.reasons)
         return
-    risk_decision = risk_manager.evaluate(snapshot, ai_result)
+    risk_decision = risk_manager.evaluate(
+        snapshot,
+        ai_result,
+        {"available": holder_result.available, "approved": holder_result.approved},
+    )
     analysis["ai_status"] = ai_result["status"]
     analysis["ai_approved"] = risk_decision.approved
     analysis["ai_decision"] = "buy" if risk_decision.approved else "skip"
