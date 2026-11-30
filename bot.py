@@ -123,7 +123,7 @@ async def ai_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             f"GigaChat Authorization key: {'установлен' if configured else 'НЕ установлен'}\n"
             f"Модель: {GIGACHAT_MODEL}\n"
             f"Режим: {'анализ включён' if configured else 'входы заблокированы до настройки ключа'}\n"
-            "GigaChat оценивает только доступные рыночные данные DexScreener. "
+            "GigaChat оценивает рыночные данные DexScreener и результаты проверки держателей RugCheck. "
             "Проверка держателей: RugCheck report; вход блокируется, если отчёт недоступен или выявлены критические риски. Связанные кошельки оцениваются только по сигналам RugCheck."
         )
 
@@ -286,6 +286,15 @@ def format_analysis(token: dict, analysis: dict) -> str:
     if analysis.get("price_usd"):
         lines.append(f"Цена: ${analysis['price_usd']:.10f}")
     lines.append("Риски: " + "; ".join(analysis["warnings"]))
+    if analysis.get("holder_analysis"):
+        holder = analysis["holder_analysis"]
+        evidence = holder.get("evidence", {})
+        lines.append(
+            "👥 Держатели: " + str(holder.get("decision", "UNKNOWN"))
+            + " | Dev: " + str(evidence.get("creator_pct", "n/a")) + "%"
+            + " | Top-10: " + str(evidence.get("top10_wallets_pct", "n/a")) + "%"
+            + " | Insider: " + str(evidence.get("insider_holders_pct", "n/a")) + "%"
+        )
     if analysis.get("market_intelligence"):
         intelligence = analysis["market_intelligence"]
         lines.append(
