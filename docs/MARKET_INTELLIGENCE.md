@@ -1,54 +1,42 @@
 # Market intelligence — repeated snapshot checks
 
-The bot compares two DexScreener observations for the same mint before asking
-GigaChat to review an otherwise eligible candidate.
+The bot compares three DexScreener observations for each eligible mint before
+asking GigaChat to review it.
 
-## Signals
+## Signals and decisions
 
-- Liquidity change between observations.
-- Price change between observations.
-- Rolling five-minute volume change.
-- Buyer/seller ratio deterioration.
-- Seller dominance using observed buy and sell counts.
-
-## Decisions
-
-- `WAIT`: no valid prior observation is available, or the prior observation
-  is stale. A first observation is never treated as approval.
-- `WATCH`: seller pressure is elevated or buyer ratio has deteriorated.
-  The candidate may continue to GigaChat with the warnings attached.
-- `BLOCK`: liquidity has fallen by at least 10%, seller pressure coincides
-  with a falling price, or price falls at least 5% while rolling volume does
-  not decline.
+- Liquidity and price changes; rolling five-minute volume changes.
+- Buyer/seller ratio deterioration and seller dominance.
+- Approximate buy/sell activity rates and acceleration, calculated from
+  three observations using their actual elapsed times.
+- `WAIT`: no valid prior observation or stale data; never an approval.
+- `WATCH`: elevated seller pressure, deteriorating buyer ratio, or sell
+  activity accelerating while buy activity slows. Warnings go to GigaChat
+  and the deterministic risk gate.
+- `BLOCK`: liquidity falls by at least 10%, seller pressure coincides with
+  falling price, or price falls at least 5% while rolling volume does not fall.
 - `PASS`: none of the configured deterioration signals was detected.
 
-These are initial heuristics, not a proven profitable strategy. They must be
-calibrated against historical and paper-trading data.
+Acceleration is a warning only and does not independently block a candidate.
+Thresholds are initial heuristics, not a proven profitable strategy.
 
 ## Candidate flow
 
-1. The new-token listener queues a mint once.
-2. The analysis worker fetches and scores the first market snapshot.
-3. Candidates passing the existing deterministic pre-filter are sent to a
-   bounded recheck queue (capacity 200).
-4. Five concurrent workers wait 12 seconds, then fetch the second snapshot.
-   If no pair is returned, the worker waits another 8 seconds and retries once.
-5. The intelligence agent compares the snapshots. A severe `BLOCK` rejects
-   the candidate; `WATCH` warnings are attached to the latest market data.
-6. GigaChat and the existing deterministic Risk Manager process the latest
-   snapshot. Virtual entries use the latest observed price and metrics.
-
-If the recheck queue is full or the second snapshot cannot be obtained, the
-candidate is skipped rather than approved. Candidates below the initial
-pre-filter continue through the existing no-entry / notification path.
+1. The listener queues each new mint once; the analysis worker fetches snapshot 1.
+2. Eligible candidates enter the bounded recheck queue (capacity 200).
+3. Five workers wait 12 seconds and fetch snapshot 2, then wait 12 seconds
+   and fetch snapshot 3. Each missing pair is retried once after 8 seconds.
+4. The intelligence agent compares snapshots and calculates approximate
+   activity-rate changes. GigaChat and Risk Manager receive the latest data.
+5. Virtual entries use the third snapshot. If either follow-up snapshot is
+   unavailable, the candidate is skipped rather than approved.
 
 ## Limits
 
-- Snapshot history is held in memory and is lost on Railway restarts.
-- This is a two-point comparison, not continuous wallet tracking or a
-  full transaction-level tape.
-- Five-minute volume and transaction counts are rolling DexScreener metrics,
-  not cumulative counters; their changes are interpreted as approximate
-  signals only.
+- History is in memory and is lost on Railway restarts.
+- This is not wallet tracking or a transaction-level event tape.
+- DexScreener buy/sell counts and volume are rolling five-minute aggregates,
+  not cumulative counters. Differences can be noisy or negative as old trades
+  leave the window; derived rates and acceleration are approximate signals.
 - No wallet, private key, real transaction, or paid data source is used.
 - This branch is not deployed to Railway and does not change `main`.
